@@ -259,13 +259,15 @@ Chỉ trả các dòng CẦN SỬA (vi là bản đã sửa, note ghi mức lỗ
 def qa(rows):
     """Kiểm tự động theo STYLE_GUIDE mục 4–5. Trả số lỗi CRITICAL/HIGH."""
     bad = 0
-    for r in rows:
+    for i, r in enumerate(rows):
         issues = []
         if not r["vi"].strip() and "nguon_hong" not in r["note"]:
             issues.append("CRITICAL: bản dịch rỗng")
         if HAN.search(r["vi"]):
             issues.append("HIGH: còn chữ Hán")
-        dur = max(r["end"] - r["start"], 0.1)
+        # Sub hiện tới khi dòng sau xuất hiện (tối đa 7 s), không chỉ trong khoảng ASR nghe thấy tiếng.
+        nxt = rows[i + 1]["start"] if i + 1 < len(rows) else r["end"] + 2
+        dur = max(min(max(nxt, r["end"]) - r["start"], 7), 0.1)
         if len(r["vi"]) / dur > MAX_CPS:
             issues.append(f"MEDIUM: {len(r['vi']) / dur:.0f} ký tự/giây")
         bad += sum(i.startswith(("CRITICAL", "HIGH")) for i in issues)
