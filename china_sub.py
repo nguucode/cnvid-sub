@@ -490,22 +490,36 @@ def export_subs(rows, video):
 
 
 def export_from_csv(csv_path):
-    """Đọc lại CSV (có thể đã sửa tay), xuất .srt/.ass. Cần video cùng tên nằm cạnh để lấy kích thước khung hình."""
-    def sec(t):
-        hh, mm, ss = t.split(":")
-        return int(hh) * 3600 + int(mm) * 60 + float(ss)
-    with open(csv_path, encoding="utf-8-sig", newline="") as f:
-        rows = [{"id": int(r["id"]), "start": sec(r["start"]), "end": sec(r["end"]), "vi": r["vi"].strip()}
-                for r in csv.DictReader(f)]
+    """Đọc lại CSV (có thể đã sửa trong Excel), xuất .srt/.ass. Cần video cùng tên nằm cạnh để lấy kích thước khung hình.
+
+    Chỉ lấy cột `vi` từ CSV. Timestamp và khung chữ lấy từ cache lời gốc, vì Excel hay tự đổi
+    "00:00:01.240" thành kiểu giờ và làm mất mili giây khi lưu.
+    """
+    def sec(t):   # dự phòng khi không có cache: chấp nhận "h:mm:ss.ms", "mm:ss.f", dấu phẩy thập phân
+        parts = [float(x.replace(",", ".")) for x in t.strip().split(":")]
+        return sum(v * 60 ** i for i, v in enumerate(reversed(parts)))
+    try:
+        text = csv_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        sys.exit("File CSV không phải UTF-8. Trong Excel chọn File > Save As > 'CSV UTF-8 (Comma delimited)' rồi thử lại.")
+    dialect = csv.Sniffer().sniff(text.splitlines()[0], delimiters=",;\t")   # Excel một số máy lưu bằng dấu ;
+    cache = {}
+    for src in ("ocr", "asr"):
+        f = csv_path.with_suffix(f".zh.{src}.json")
+        if f.exists():
+            cache = {r["id"]: r for r in json.loads(f.read_text(encoding="utf-8"))}
+            break
+    rows = []
+    for r in csv.DictReader(text.splitlines(), dialect=dialect):
+        c = cache.get(int(r["id"]))
+        rows.append({"id": int(r["id"]), "vi": r["vi"].strip(),
+                     "start": c["start"] if c else sec(r["start"]),
+                     "end": c["end"] if c else sec(r["end"]),
+                     "box": c.get("box") if c else None})
     skip = {".csv", ".srt", ".ass", ".md", ".json"}
     videos = [p for p in csv_path.parent.glob(csv_path.stem + ".*") if p.suffix.lower() not in skip]
     if not videos:
         sys.exit(f"Không thấy video {csv_path.stem}.* cạnh file CSV.")
-    ocr_cache = csv_path.with_suffix(".zh.ocr.json")
-    if ocr_cache.exists():   # khung chữ Trung để ASS che sub cứng
-        boxes = {r["id"]: r.get("box") for r in json.loads(ocr_cache.read_text(encoding="utf-8"))}
-        for r in rows:
-            r["box"] = boxes.get(r["id"])
     export_subs(rows, videos[0])
     log(f"Đã xuất {csv_path.with_suffix('.srt').name} và {csv_path.with_suffix('.ass').name}")
 

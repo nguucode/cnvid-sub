@@ -25,7 +25,7 @@ Lần chạy đầu tải Python, các thư viện (khoảng 1 GB nếu có CUDA
 
 ## Dùng
 
-- Kéo một hoặc nhiều video thả vào `run.bat`.
+- Kéo một hoặc nhiều video thả vào `run.bat` (`run-cpu.bat` nếu card đồ họa báo lỗi DLL). Hướng dẫn cho người không rành kỹ thuật: [HUONG-DAN.md](HUONG-DAN.md).
 - Hoặc dùng dòng lệnh: `uv run china_sub.py "D:\video\abc.mp4"`.
 - Sửa bản dịch: mở CSV bằng Excel, sửa cột `vi`, lưu lại (giữ định dạng CSV UTF-8), rồi kéo file `.csv` vào `run.bat`. Tool chỉ xuất lại `.srt`/`.ass`, không dịch lại. Video phải nằm cạnh file CSV.
 
