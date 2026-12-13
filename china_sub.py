@@ -39,7 +39,7 @@ BACKEND = os.environ.get("CHINA_SUB_BACKEND") or ("api" if os.environ.get("ANTHR
 ASR_MODEL = os.environ.get("CHINA_SUB_ASR", "large-v3-turbo")
 CHUNK = 120          # số dòng mỗi lượt dịch
 CONTEXT = 8          # số dòng đã dịch gửi kèm làm ngữ cảnh
-MAX_CPS = 17         # ký tự/giây, theo STYLE_GUIDE mục 4
+MAX_CPS = 22         # ký tự/giây, theo STYLE_GUIDE mục 4
 HAN = re.compile(r"[㐀-鿿]")
 
 

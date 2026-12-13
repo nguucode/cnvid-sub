@@ -27,7 +27,7 @@ Lần chạy đầu tải Python, các thư viện (khoảng 1 GB nếu có CUDA
 2. **Glossary:** Claude đọc toàn bộ lời gốc, chốt thể loại, nhân vật, xưng hô và tên riêng, rồi ghi ra `<video>.glossary.md`.
 3. **Dịch:** chia lô 120 dòng, mỗi lô kèm vài dòng trước và sau làm ngữ cảnh. Output là JSON theo schema, ghép lại theo `id`; dòng nào thiếu thì gửi lại.
 4. **Soát đối kháng:** một lượt Claude chỉ đi tìm lỗi và sửa.
-5. **Kiểm tự động:** tìm dòng dịch rỗng, dòng còn chữ Hán, dòng quá 17 ký tự/giây, rồi ghi kết quả vào `note`.
+5. **Kiểm tự động:** tìm dòng dịch rỗng, dòng còn chữ Hán, dòng quá 22 ký tự/giây, rồi ghi kết quả vào `note`.
 
 Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). Script nạp nguyên file này vào prompt, nên sửa file này là đổi cách dịch. Lý do chọn công cụ nằm trong [docs/research/zh-vi-subtitle-pipeline.md](docs/research/zh-vi-subtitle-pipeline.md).
 

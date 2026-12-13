@@ -62,7 +62,7 @@ Lời tiếng Trung không phải bản gốc của tác giả mà là kết qu�
 ## 4. Quy tắc phụ đề (cổng G9, kiểm tự động)
 
 - **Một dòng gốc ↔ một dòng dịch.** Không gộp, không tách, không đổi thứ tự, không đổi `id`, không sửa timestamp. Câu bị cắt ngang qua hai dòng thì mỗi dòng dịch phần tương ứng, sao cho hai dòng ghép lại vẫn đọc xuôi.
-- **Độ dài:** mục tiêu tối đa khoảng 17 ký tự/giây theo thời lượng dòng. Tiếng Việt thường dài gấp 2–3 lần số chữ Hán. Dòng quá dài thì rút gọn cách diễn đạt, không bỏ ý chính.
+- **Độ dài:** tối đa khoảng 22 ký tự/giây, tính từ lúc dòng hiện đến khi dòng sau xuất hiện. Ngưỡng này nới hơn chuẩn 17 vì thoại phim ngắn rất nhanh. Tiếng Việt thường dài gấp 2–3 lần số chữ Hán. Dòng quá dài thì rút gọn cách diễn đạt, không bỏ ý chính.
 - **Không còn chữ Hán trong cột tiếng Việt**, trừ khi có chủ ý (ví dụ tên trên biển hiệu) và có ghi chú.
 - **Dấu câu kiểu Việt:** `，。？！：“”` đổi thành `, . ? ! : " "`. Giữ dấu `…` khi nhân vật bỏ lửng.
 - **CSV:** UTF-8 có BOM (`utf-8-sig`) để Excel đọc đúng chữ Hán và dấu tiếng Việt. Cột tối thiểu: `id, start, end, zh, vi, note`.
