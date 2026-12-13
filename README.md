@@ -15,17 +15,11 @@ Việt sub video tiếng Trung. Kéo video vào là chạy, ra năm file cạnh 
 
 CSV lưu UTF-8 có BOM, mở thẳng bằng Excel không lỗi font. Cột `note` ghi chỗ nghi nguồn sai, chỗ đã sửa ở lượt soát, và lỗi do kiểm tự động tìm ra.
 
-## Cài một lần (Windows)
+## Cài và dùng
 
-1. Giải nén thư mục `china-sub` vào chỗ nào cũng được, nên chọn đường dẫn ngắn (ví dụ `D:\china-sub`).
-2. Chạy `setup.bat`. File này cài [uv](https://docs.astral.sh/uv/) rồi hỏi key Claude API. Mỗi người dùng key của riêng mình, tạo tại [platform.claude.com](https://platform.claude.com/settings/keys) và trả tiền theo lượng dùng.
-3. Có card NVIDIA thì cập nhật driver mới. Không cần cài CUDA Toolkit, vì thư viện CUDA được tải qua pip.
+Hướng dẫn từng bước cho Windows, kể cả cách xử lý lỗi: [HUONG-DAN.md](HUONG-DAN.md). Tóm tắt: chạy `setup.bat` một lần (cài [uv](https://docs.astral.sh/uv/), nhập key Claude API), rồi:
 
-Lần chạy đầu tải Python, các thư viện (khoảng 1 GB nếu có CUDA) và model Whisper (khoảng 1,6 GB). Những lần sau dùng lại cache.
-
-## Dùng
-
-- Kéo một hoặc nhiều video thả vào `run.bat` (`run-cpu.bat` nếu card đồ họa báo lỗi DLL). Hướng dẫn cho người không rành kỹ thuật: [HUONG-DAN.md](HUONG-DAN.md).
+- Kéo một hoặc nhiều video thả vào `run.bat` (`run-cpu.bat` nếu card đồ họa báo lỗi DLL).
 - Hoặc dùng dòng lệnh: `uv run china_sub.py "D:\video\abc.mp4"`.
 - Sửa bản dịch: mở CSV bằng Excel, sửa cột `vi`, lưu lại (giữ định dạng CSV UTF-8), rồi kéo file `.csv` vào `run.bat`. Tool chỉ xuất lại `.srt`/`.ass`, không dịch lại. Video phải nằm cạnh file CSV.
 
@@ -46,11 +40,11 @@ Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). Script nạp 
 
 ## Tuỳ chỉnh (biến môi trường)
 
+Không có `ANTHROPIC_API_KEY` thì tool dịch qua Claude Code (`claude -p`), tính vào gói subscription. Máy phải cài và đăng nhập Claude Code.
+
 | Biến | Mặc định | |
 |---|---|---|
-| `CHINA_SUB_BACKEND` | `api` nếu có key, không thì `cli` | `cli` dịch qua Claude Code (`claude -p`), tính vào gói subscription, không cần API key. Máy phải cài và đăng nhập Claude Code |
 | `CHINA_SUB_MODEL` | `claude-opus-5-5` | Model dịch. Đặt `claude-sonnet-5-5` cho rẻ hơn |
-| `CHINA_SUB_ASR` | `large-v3-turbo` | Model Whisper. `large-v3` chậm hơn và có thể chính xác hơn |
 | `CHINA_SUB_DEVICE` | tự dò | `cuda` hoặc `cpu` |
 | `CHINA_SUB_SOURCE` | `auto` | `ocr` để luôn đọc sub cứng, `asr` để luôn nghe giọng nói |
 

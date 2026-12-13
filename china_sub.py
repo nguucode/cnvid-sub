@@ -18,9 +18,7 @@
 
 Biến môi trường (tuỳ chọn):
     ANTHROPIC_API_KEY   key Claude API. Không có thì dịch qua Claude Code CLI (`claude -p`, tính vào gói subscription)
-    CHINA_SUB_BACKEND   api | cli, mặc định: api nếu có key, không thì cli
     CHINA_SUB_MODEL     model dịch, mặc định claude-opus-5-5
-    CHINA_SUB_ASR       model Whisper, mặc định large-v3-turbo
     CHINA_SUB_DEVICE    cuda | cpu, mặc định tự dò
     CHINA_SUB_SOURCE    auto | ocr | asr, mặc định auto: video có sub cứng tiếng Trung thì OCR, không thì nghe giọng nói
 """
@@ -40,8 +38,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STYLE_GUIDE = (HERE / "docs" / "STYLE_GUIDE.md").read_text(encoding="utf-8")
 MODEL = os.environ.get("CHINA_SUB_MODEL", "claude-opus-5-5")
-BACKEND = os.environ.get("CHINA_SUB_BACKEND") or ("api" if os.environ.get("ANTHROPIC_API_KEY") else "cli")
-ASR_MODEL = os.environ.get("CHINA_SUB_ASR", "large-v3-turbo")
+BACKEND = "api" if os.environ.get("ANTHROPIC_API_KEY") else "cli"   # cli = `claude -p`, dùng gói subscription
+ASR_MODEL = "large-v3-turbo"
 SOURCE = os.environ.get("CHINA_SUB_SOURCE", "auto")
 OCR_STEP = 0.25      # giây giữa hai frame OCR
 OCR_TOP = 0.55       # chỉ đọc phần khung hình từ 55% chiều cao trở xuống (vùng sub)
@@ -114,10 +112,8 @@ def ocr_engine():
 
 def ocr_text(eng, frame):
     """(chữ Hán của dòng sub, khung [x0, y0, x1, y1] theo pixel của frame); ("", None) nếu không có."""
-    import cv2
-    h, w = frame.shape[:2]
-    top = int(h * OCR_TOP)
-    crop = cv2.resize(frame[top:], None, fx=0.5, fy=0.5)
+    top = int(frame.shape[0] * OCR_TOP)
+    crop = frame[top::2, ::2].copy()   # nửa độ phân giải là đủ cho chữ sub, OCR nhanh gấp mấy lần
     res, _ = eng(crop)
     parts = []
     for box, text, score in res or []:
@@ -175,7 +171,7 @@ def ocr_subs(video, eng):
     from opencc import OpenCC
     t2s = OpenCC("t2s")
     log(f"[1/5] Đọc sub cứng trên hình (OCR, {1 / OCR_STEP:.0f} frame/giây)")
-    rows, cur, shown = [], None, 0
+    rows, cur = [], None
 
     def close(seg):
         if not seg or seg["end"] - seg["start"] < 0.5:   # chữ nháy một frame: bỏ
@@ -205,23 +201,20 @@ def ocr_subs(video, eng):
 
 # ---------- Dịch ----------
 
-def claude():
-    if BACKEND == "cli":
-        return None
-    import anthropic
-    return anthropic.Anthropic(max_retries=4)
+SYSTEM = None   # system prompt, gán trong main() theo nguồn lời gốc
 
 
-def ask_json(client, system, user, schema):
+def ask_json(user, schema):
     """Một request Claude trả JSON đúng schema. System prompt (style guide) được cache."""
     if BACKEND == "cli":
-        return ask_json_cli(system, user, schema)
-    with client.beta.messages.stream(
+        return ask_json_cli(SYSTEM, user, schema)
+    import anthropic
+    with anthropic.Anthropic(max_retries=4).beta.messages.stream(
         model=MODEL,
         max_tokens=32000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
-        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content": user}],
         output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
     ) as stream:
@@ -273,12 +266,10 @@ def system_prompt(source):
 {SOURCE_NOTE[source]} Mỗi dòng có id, thời gian (giây) và chữ Hán."""
 
 
-SYSTEM = None  # gán trong main() theo nguồn lời gốc
-
-GLOSSARY_SCHEMA = {
+MD_SCHEMA = {   # một file markdown: glossary, summary
     "type": "object",
-    "properties": {"glossary_md": {"type": "string"}},
-    "required": ["glossary_md"],
+    "properties": {"md": {"type": "string"}},
+    "required": ["md"],
     "additionalProperties": False,
 }
 
@@ -308,16 +299,16 @@ def lines_text(rows, field="zh"):
     return "\n".join(f'{r["id"]}\t{r["start"]:.1f}-{r["end"]:.1f}s\t{r[field]}' for r in rows)
 
 
-def make_glossary(client, rows):
+def make_glossary(rows):
     log("[2/5] Đọc toàn bộ lời gốc, chốt keyword, nhân vật, xưng hô, glossary")
-    out = ask_json(client, SYSTEM, f"""Đây là TOÀN BỘ lời gốc của video. Chưa dịch. Làm mục 2a–2c của hướng dẫn:
+    out = ask_json(f"""Đây là TOÀN BỘ lời gốc của video. Chưa dịch. Làm mục 2a–2c của hướng dẫn:
 viết glossary.md (markdown, tiếng Việt) gồm: tệp keyword và hệ quả văn phong; danh sách nhân vật (tên Hán Việt, giới tính, vai); bảng xưng hô theo từng cặp nhân vật; bảng thuật ngữ, tên riêng; các chỗ nghi lời gốc bị nhận sai.
 
-{lines_text(rows)}""", GLOSSARY_SCHEMA)
-    return out["glossary_md"]
+{lines_text(rows)}""", MD_SCHEMA)
+    return out["md"]
 
 
-def translate(client, rows, glossary):
+def translate(rows, glossary):
     log(f"[3/5] Dịch {len(rows)} dòng bằng {MODEL} ({BACKEND})")
     done = {}
     for i in range(0, len(rows), CHUNK):
@@ -342,20 +333,20 @@ def translate(client, rows, glossary):
 {lines_text(todo)}
 
 `note`: để trống nếu không có gì; ghi ngắn gọn khi nghi nguồn sai, có chơi chữ, hay để trống bản dịch vì nguồn hỏng."""
-            for it in ask_json(client, SYSTEM, user, ITEMS_SCHEMA)["items"]:
+            for it in ask_json(user, ITEMS_SCHEMA)["items"]:
                 if it["id"] in want:
                     done[it["id"]] = it
         log(f"  {min(i + CHUNK, len(rows))}/{len(rows)}")
     return done
 
 
-def review(client, rows, glossary):
+def review(rows, glossary):
     log("[4/5] Soát đối kháng (G11) và sửa")
     fixes = 0
     for i in range(0, len(rows), CHUNK):
         chunk = rows[i:i + CHUNK]
         table = "\n".join(f'{r["id"]}\t{r["zh"]}\t{r["vi"]}' for r in chunk)
-        out = ask_json(client, SYSTEM, f"""Bạn là người soát độc lập (G11). Chủ động tìm lỗi theo mục 5 của hướng dẫn: sai nghĩa, mất ý, bịa ý, sai xưng hô, tên riêng lệch glossary, mùi convert, còn chữ Hán, dòng quá dài.
+        out = ask_json(f"""Bạn là người soát độc lập (G11). Chủ động tìm lỗi theo mục 5 của hướng dẫn: sai nghĩa, mất ý, bịa ý, sai xưng hô, tên riêng lệch glossary, mùi convert, còn chữ Hán, dòng quá dài.
 Chỉ trả các dòng CẦN SỬA (vi là bản đã sửa, note ghi mức lỗi và lý do ngắn). Không có lỗi thì trả items rỗng.
 
 ## glossary.md
@@ -373,18 +364,10 @@ Chỉ trả các dòng CẦN SỬA (vi là bản đã sửa, note ghi mức lỗ
     log(f"  sửa {fixes} dòng")
 
 
-SUMMARY_SCHEMA = {
-    "type": "object",
-    "properties": {"summary_md": {"type": "string"}},
-    "required": ["summary_md"],
-    "additionalProperties": False,
-}
-
-
-def summarize(client, rows, glossary):
+def summarize(rows, glossary):
     log("[5/5] Tóm tắt nội dung")
     table = "\n".join(f'{r["id"]}\t{fmt_ts(r["start"])}\t{r["vi"]}\t{r["note"]}' for r in rows)
-    out = ask_json(client, SYSTEM, f"""Viết summary.md (markdown, tiếng Việt) cho người chưa xem video, chỉ dựa vào phụ đề đã dịch dưới đây:
+    out = ask_json(f"""Viết summary.md (markdown, tiếng Việt) cho người chưa xem video, chỉ dựa vào phụ đề đã dịch dưới đây:
 1. Một câu: video nói về gì.
 2. Tóm tắt nội dung theo trình tự, văn xuôi, dùng tên nhân vật theo glossary. Không thêm tình tiết phụ đề không có.
 3. Mục "Chỗ chưa chắc": các điểm phụ đề không đủ để hiểu chắc chắn (không rõ ai nói, nguồn hỏng, mốc thời gian lệch...), kèm id dòng.
@@ -393,8 +376,8 @@ def summarize(client, rows, glossary):
 {glossary}
 
 ## id\tthời điểm\tvi\tnote
-{table}""", SUMMARY_SCHEMA)
-    return out["summary_md"]
+{table}""", MD_SCHEMA)
+    return out["md"]
 
 
 # ---------- QA + CSV ----------
@@ -439,8 +422,7 @@ def write_ass(rows, path, size):
     """ASS: video có sub cứng thì vẽ dải nền đen che đúng chỗ chữ Trung rồi in chữ Việt lên; không thì sub ở đáy."""
     w, h = size
     def ts(sec):
-        cs = round(sec * 100)
-        return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
+        return fmt_ts(sec)[1:-1]   # ASS: h:mm:ss.cc
     fs = round(h * 0.05)
     head = f"""[Script Info]
 ScriptType: v4.00+
@@ -495,27 +477,17 @@ def export_from_csv(csv_path):
     Chỉ lấy cột `vi` từ CSV. Timestamp và khung chữ lấy từ cache lời gốc, vì Excel hay tự đổi
     "00:00:01.240" thành kiểu giờ và làm mất mili giây khi lưu.
     """
-    def sec(t):   # dự phòng khi không có cache: chấp nhận "h:mm:ss.ms", "mm:ss.f", dấu phẩy thập phân
-        parts = [float(x.replace(",", ".")) for x in t.strip().split(":")]
-        return sum(v * 60 ** i for i, v in enumerate(reversed(parts)))
     try:
         text = csv_path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         sys.exit("File CSV không phải UTF-8. Trong Excel chọn File > Save As > 'CSV UTF-8 (Comma delimited)' rồi thử lại.")
     dialect = csv.Sniffer().sniff(text.splitlines()[0], delimiters=",;\t")   # Excel một số máy lưu bằng dấu ;
-    cache = {}
-    for src in ("ocr", "asr"):
-        f = csv_path.with_suffix(f".zh.{src}.json")
-        if f.exists():
-            cache = {r["id"]: r for r in json.loads(f.read_text(encoding="utf-8"))}
-            break
-    rows = []
-    for r in csv.DictReader(text.splitlines(), dialect=dialect):
-        c = cache.get(int(r["id"]))
-        rows.append({"id": int(r["id"]), "vi": r["vi"].strip(),
-                     "start": c["start"] if c else sec(r["start"]),
-                     "end": c["end"] if c else sec(r["end"]),
-                     "box": c.get("box") if c else None})
+    caches = [f for f in (csv_path.with_suffix(f".zh.{src}.json") for src in ("ocr", "asr")) if f.exists()]
+    if not caches:
+        sys.exit(f"Thiếu file {csv_path.stem}.zh.ocr.json / .zh.asr.json cạnh CSV (giữ timestamp gốc). Kéo video vào để chạy lại.")
+    cache = {r["id"]: r for r in json.loads(caches[0].read_text(encoding="utf-8"))}
+    rows = [dict(cache[int(r["id"])], vi=r["vi"].strip())
+            for r in csv.DictReader(text.splitlines(), dialect=dialect) if int(r["id"]) in cache]
     skip = {".csv", ".srt", ".ass", ".md", ".json"}
     videos = [p for p in csv_path.parent.glob(csv_path.stem + ".*") if p.suffix.lower() not in skip]
     if not videos:
@@ -537,8 +509,6 @@ def main():
         sys.exit('Cách dùng: kéo video thả vào run.bat, hoặc: uv run china_sub.py "video.mp4"')
     if sys.argv[1].lower().endswith(".csv"):
         return export_from_csv(Path(sys.argv[1]).resolve())
-    if BACKEND == "api" and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
-        sys.exit("Chưa có key Claude API: chạy setup.bat (Windows) hoặc đặt biến ANTHROPIC_API_KEY.")
     if BACKEND == "cli" and not shutil.which("claude"):
         sys.exit("Không có key Claude API và cũng không có Claude Code CLI. Chạy setup.bat để nhập key.")
     video = Path(sys.argv[1]).resolve()
@@ -569,18 +539,17 @@ def main():
     global SYSTEM
     SYSTEM = system_prompt(source)
 
-    client = claude()
-    glossary = make_glossary(client, rows)
+    glossary = make_glossary(rows)
     video.with_suffix(".glossary.md").write_text(glossary, encoding="utf-8")
-    done = translate(client, rows, glossary)
+    done = translate(rows, glossary)
     for r in rows:
         it = done.get(r["id"], {"vi": "", "note": "CRITICAL: thiếu bản dịch"})
         r["vi"], r["note"] = it["vi"].strip(), it["note"].strip()
-    review(client, rows, glossary)
+    review(rows, glossary)
     bad = qa(rows)
     write_csv(rows, out_csv)
     export_subs(rows, video)
-    video.with_suffix(".summary.md").write_text(summarize(client, rows, glossary), encoding="utf-8")
+    video.with_suffix(".summary.md").write_text(summarize(rows, glossary), encoding="utf-8")
     log(f"\nXong trong {time.time() - t0:.0f}s: {out_csv}")
     log("QA: " + ("không có lỗi CRITICAL/HIGH." if not bad else f"{bad} lỗi CRITICAL/HIGH, xem cột note."))
 
