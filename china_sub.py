@@ -256,8 +256,7 @@ def write_csv(rows, path):
 def main():
     if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file():
         sys.exit('Cách dùng: kéo video thả vào run.bat, hoặc: uv run china_sub.py "video.mp4"')
-    has_profile = (Path.home() / ".config" / "anthropic").exists()  # `ant auth login`
-    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") or has_profile):
+    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
         sys.exit("Chưa có key Claude API: chạy setup.bat (Windows) hoặc đặt biến ANTHROPIC_API_KEY.")
     video = Path(sys.argv[1]).resolve()
     out_csv = video.with_suffix(".csv")
