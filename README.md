@@ -35,6 +35,7 @@ Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). Script nạp 
 
 | Biến | Mặc định | |
 |---|---|---|
+| `CHINA_SUB_BACKEND` | `api` nếu có key, không thì `cli` | `cli` dịch qua Claude Code (`claude -p`), tính vào gói subscription, không cần API key. Máy phải cài và đăng nhập Claude Code |
 | `CHINA_SUB_MODEL` | `claude-opus-5-5` | Model dịch. Đặt `claude-sonnet-5-5` cho rẻ hơn |
 | `CHINA_SUB_ASR` | `large-v3-turbo` | Model Whisper. `large-v3` chậm hơn và có thể chính xác hơn |
 | `CHINA_SUB_DEVICE` | tự dò | `cuda` hoặc `cpu` |

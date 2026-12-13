@@ -15,7 +15,8 @@
     uv run china_sub.py "video.mp4"      (hoặc kéo video thả vào run.bat)
 
 Biến môi trường (tuỳ chọn):
-    ANTHROPIC_API_KEY   key Claude API (hoặc đăng nhập bằng `ant auth login`)
+    ANTHROPIC_API_KEY   key Claude API. Không có thì dịch qua Claude Code CLI (`claude -p`, tính vào gói subscription)
+    CHINA_SUB_BACKEND   api | cli, mặc định: api nếu có key, không thì cli
     CHINA_SUB_MODEL     model dịch, mặc định claude-opus-5-5
     CHINA_SUB_ASR       model Whisper, mặc định large-v3-turbo
     CHINA_SUB_DEVICE    cuda | cpu, mặc định tự dò
@@ -24,13 +25,17 @@ import csv
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 STYLE_GUIDE = (HERE / "docs" / "STYLE_GUIDE.md").read_text(encoding="utf-8")
 MODEL = os.environ.get("CHINA_SUB_MODEL", "claude-opus-5-5")
+BACKEND = os.environ.get("CHINA_SUB_BACKEND") or ("api" if os.environ.get("ANTHROPIC_API_KEY") else "cli")
 ASR_MODEL = os.environ.get("CHINA_SUB_ASR", "large-v3-turbo")
 CHUNK = 120          # số dòng mỗi lượt dịch
 CONTEXT = 8          # số dòng đã dịch gửi kèm làm ngữ cảnh
@@ -93,12 +98,16 @@ def transcribe(video):
 # ---------- Dịch ----------
 
 def claude():
+    if BACKEND == "cli":
+        return None
     import anthropic
     return anthropic.Anthropic(max_retries=4)
 
 
 def ask_json(client, system, user, schema):
     """Một request Claude trả JSON đúng schema. System prompt (style guide) được cache."""
+    if BACKEND == "cli":
+        return ask_json_cli(system, user, schema)
     with client.beta.messages.stream(
         model=MODEL,
         max_tokens=32000,
@@ -114,6 +123,31 @@ def ask_json(client, system, user, schema):
     if resp.stop_reason == "max_tokens":
         raise RuntimeError("Hết max_tokens, giảm CHUNK.")
     return json.loads(next(b.text for b in resp.content if b.type == "text"))
+
+
+def ask_json_cli(system, user, schema):
+    """Như ask_json nhưng qua `claude -p` (Claude Code đã đăng nhập), không cần API key."""
+    # ponytail: mỗi lượt một process claude, không cache system prompt giữa các lượt; đủ cho video vài phút.
+    with tempfile.TemporaryDirectory() as tmp:   # cwd trống: không nạp CLAUDE.md, settings của project nào
+        sp = Path(tmp) / "system.md"
+        sp.write_text(system, encoding="utf-8")
+        cmd = [shutil.which("claude"), "-p", "--output-format", "json", "--no-session-persistence",
+               "--setting-sources", "project", "--tools", "", "--model", MODEL,
+               "--system-prompt-file", str(sp), "--json-schema", json.dumps(schema)]
+        for attempt in range(3):
+            p = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8", cwd=tmp)
+            try:
+                out = json.loads(p.stdout)
+            except json.JSONDecodeError:
+                out = {"is_error": True, "result": (p.stderr or p.stdout)[-500:]}
+            if not out.get("is_error"):
+                data = out.get("structured_output")
+                return data if data is not None else json.loads(out["result"])
+            err = out.get("result", "")
+            if "authenticate" in err or "login" in err.lower():
+                sys.exit(f"Claude Code chưa đăng nhập ({err}). Chạy `claude` rồi gõ /login, xong chạy lại.")
+            log(f"  claude -p lỗi, thử lại ({attempt + 1}/3): {err[:200]}")
+    raise RuntimeError("claude -p lỗi 3 lần liền.")
 
 
 SYSTEM = f"""Bạn là người dịch phụ đề video tiếng Trung sang tiếng Việt. Làm đúng theo hướng dẫn dưới đây.
@@ -165,7 +199,7 @@ viết glossary.md (markdown, tiếng Việt) gồm: tệp keyword và hệ qu�
 
 
 def translate(client, rows, glossary):
-    log(f"[3/4] Dịch {len(rows)} dòng bằng {MODEL}")
+    log(f"[3/4] Dịch {len(rows)} dòng bằng {MODEL} ({BACKEND})")
     done = {}
     for i in range(0, len(rows), CHUNK):
         chunk = rows[i:i + CHUNK]
@@ -256,8 +290,10 @@ def write_csv(rows, path):
 def main():
     if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file():
         sys.exit('Cách dùng: kéo video thả vào run.bat, hoặc: uv run china_sub.py "video.mp4"')
-    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+    if BACKEND == "api" and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
         sys.exit("Chưa có key Claude API: chạy setup.bat (Windows) hoặc đặt biến ANTHROPIC_API_KEY.")
+    if BACKEND == "cli" and not shutil.which("claude"):
+        sys.exit("Không có key Claude API và cũng không có Claude Code CLI. Chạy setup.bat để nhập key.")
     video = Path(sys.argv[1]).resolve()
     out_csv = video.with_suffix(".csv")
     cache = video.with_suffix(".zh.json")
