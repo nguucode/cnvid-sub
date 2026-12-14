@@ -44,15 +44,12 @@ Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 
 
 ### Dịch một video
 
-Mở cửa sổ PowerShell mới, gõ `china-sub`, một dấu cách, rồi **kéo file video thả vào cửa sổ** (đường dẫn video tự hiện ra) và bấm Enter. Ví dụ:
+1. Bấm phím **Windows**, gõ `china-sub`, bấm Enter. Cửa sổ của tool hiện ra.
+2. Ở mục **Select video**, bấm **Browse…** và chọn video. Cũng có thể kéo video thả vào cửa sổ.
+3. Bấm **Translate**. Một thanh tiến độ hiện ra, dòng chữ bên dưới cho biết tool đang làm tới bước nào. Muốn dừng thì bấm **Cancel**.
+4. Khi xong, mục **Output** hiện đường dẫn file kết quả. File này nằm sẵn cạnh video; bấm **Download** nếu muốn lưu thêm một bản ở chỗ khác.
 
-```powershell
-china-sub "D:\video\tap-1.mp4"
-```
-
-Cách khác: mở thư mục `%LOCALAPPDATA%\Programs\china-sub` rồi kéo video thả lên file `china-sub.exe`. Muốn dịch nhiều video thì kéo nhiều video cùng lúc.
-
-Tool báo tiến độ qua từng bước, từ `[0/4]` đến `[4/4]`. Khi thấy dòng `Xong trong ...` là xong.
+Cột **App Config** bên phải để nguyên là được. Mục **Tình trạng** ở cuối cột báo máy đã đủ ffmpeg và Claude chưa.
 
 Máy không có card đồ họa thì video không có chữ Trung in sẵn trên hình sẽ chạy rất lâu, vì tool phải nghe giọng nói bằng CPU.
 
@@ -64,11 +61,11 @@ Tool ghi ra một file **cạnh video**, cùng tên với video: `tên-video.csv
 
 ## Phần 3. Khi gặp lỗi
 
-Chụp màn hình cửa sổ đen gửi cho người đưa tool cho bạn. Một số lỗi thường gặp:
+Dòng chữ đỏ dưới nút Translate là thông báo lỗi. Chụp màn hình cửa sổ gửi cho người đưa tool cho bạn. Một số lỗi thường gặp:
 
-| Cửa sổ báo | Cách xử lý |
+| Thông báo | Cách xử lý |
 |---|---|
-| `china-sub` không được nhận là lệnh | Đóng cửa sổ PowerShell, mở cửa sổ mới rồi thử lại. Nếu vẫn vậy, chạy lại lệnh cài ở Phần 1. |
+| Không thấy `china-sub` trong Start Menu | Chạy lại lệnh cài ở Phần 1. |
 | `Không chạy được ffmpeg` | Chạy `winget install Gyan.FFmpeg` trong PowerShell, mở cửa sổ mới rồi thử lại. |
 | `Không có ANTHROPIC_API_KEY` | Làm lại bước 2 và 3 ở Phần 1, rồi mở cửa sổ PowerShell mới. |
 | Lỗi có chữ `401` hoặc `authentication` | Key sai hoặc đã bị xoá. Tạo key mới rồi chạy lại lệnh `setx` ở bước 3. |

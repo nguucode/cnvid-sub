@@ -13,6 +13,8 @@ ureq = { version = "3", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 strsim = "0.11"
+eframe = { version = "0.38", features = ["persistence"] }   # giao diện cửa sổ
+rfd = "0.18"   # hộp thoại chọn/lưu file của hệ điều hành
 
 [profile.release]
 strip = true

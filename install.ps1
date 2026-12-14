@@ -20,6 +20,11 @@ if (($userPath -split ';') -notcontains $dir) {
     Write-Host "Da them $dir vao PATH (mo cua so PowerShell moi de dung lenh china-sub)."
 }
 
+# Loi tat trong Start Menu de mo giao dien cua so.
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'china-sub.lnk'))
+$lnk.TargetPath = $dest
+$lnk.Save()
+
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     Write-Host 'Chua co ffmpeg, dang cai bang winget...'
     winget install --id Gyan.FFmpeg -e --scope user
@@ -37,4 +42,4 @@ $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [En
 
 Write-Host ''
 Write-Host "Da cai: $dest"
-Write-Host 'Dung:  china-sub "D:\video\abc.mp4"   (hoac keo video tha vao china-sub.exe)'
+Write-Host 'Dung:  mo "china-sub" trong Start Menu, hoac go lenh: china-sub "D:\video\abc.mp4"'

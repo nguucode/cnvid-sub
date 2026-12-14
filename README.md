@@ -31,14 +31,14 @@ Cách khác: tải `china-sub.exe` ở trang [Releases](https://github.com/nguuc
 
 ## Dùng
 
-- Kéo một hoặc nhiều video thả vào `china-sub.exe`.
-- Hoặc dùng dòng lệnh: `china-sub "D:\video\abc.mp4"`.
+- **Giao diện cửa sổ:** mở `china-sub` trong Start Menu (hoặc chạy `china-sub` không tham số). Chọn video, bấm **Translate**; trong lúc chạy có thanh tiến độ và nút **Cancel**. Xong thì đường dẫn CSV hiện ở mục **Output**, nút **Download** lưu thêm một bản ở chỗ khác. Cột **App Config** bên phải chọn nguồn lời gốc, model dịch và nhập API key (key không lưu ra đĩa).
+- **Dòng lệnh:** `china-sub "D:\video\abc.mp4"`, nhận nhiều video một lúc. Kéo video thả lên `china-sub.exe` cũng chạy theo kiểu này.
 
 Hướng dẫn từng bước cho người không rành máy tính, kể cả cách xử lý lỗi: [HUONG-DAN.md](HUONG-DAN.md).
 
 ## Pipeline
 
-1. **Lấy lời gốc tiếng Trung.** Đầu tiên lấy tối đa 20 frame (10 giây một frame) để xem video có sub cứng không. Có thì đọc bằng OCR, không có thì nghe giọng nói. Video được giải mã bằng ffmpeg.
+1. **Lấy lời gốc tiếng Trung.** Đầu tiên lấy 20 frame rải đều để xem video có sub cứng không. Có thì đọc bằng OCR, không có thì nghe giọng nói. Video được giải mã bằng ffmpeg.
    - **OCR sub cứng:** model PP-OCRv4 chạy trên ONNX Runtime (crate [paddle-ocr-rs](https://crates.io/crates/paddle-ocr-rs)). Đọc 4 frame mỗi giây ở vùng dưới khung hình, bỏ chữ ở hai góc (thường là watermark), rồi gộp các frame cùng một câu thành một dòng. Chữ sub cứng đúng như tác giả viết, nên chính xác hơn ASR.
    - **Nhận dạng giọng nói:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) `large-v3-turbo` (bản nén q5_0) qua crate [whisper-rs](https://crates.io/crates/whisper-rs), chạy GPU qua Vulkan (card NVIDIA, AMD, Intel đều được). Âm thanh được cắt theo khoảng lặng bằng Silero VAD rồi nhận dạng từng đoạn, nên mỗi câu nói là một dòng và mốc giờ khớp tiếng.
    - Lời gốc được lưu vào `<video>.zh.ocr.json` hoặc `<video>.zh.asr.json`, nên lần chạy lại sẽ bỏ qua bước này.
@@ -55,6 +55,8 @@ Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). File này đ�
 |---|---|---|
 | `CHINA_SUB_MODEL` | `claude-opus-5-5` | Model dịch. Đặt `claude-sonnet-5-5` cho rẻ hơn |
 | `CHINA_SUB_SOURCE` | `auto` | `ocr` để luôn đọc sub cứng, `asr` để luôn nghe giọng nói |
+
+Hai biến này chỉ áp dụng cho dòng lệnh; giao diện cửa sổ dùng lựa chọn trong App Config.
 
 ## Build từ mã nguồn
 
