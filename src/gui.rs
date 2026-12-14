@@ -347,9 +347,12 @@ impl App {
                 Err(e) => {
                     // Lỗi của ffmpeg hay của CLI có thể dài cả trang: khung hình chỉ hiện dòng đầu, toàn bộ nằm trong file.
                     let log = std::env::temp_dir().join("china-sub-loi.txt");
-                    let first: String = e.lines().next().unwrap_or_default().chars().take(160).collect();
+                    let mut first: String = e.lines().next().unwrap_or_default().chars().take(160).collect();
+                    if e.contains("ffprobe") {
+                        first += " File có thể bị hỏng hoặc không phải video: thử mở nó bằng trình phát video, hoặc chọn file khác.";
+                    }
                     Phase::Failed(match std::fs::write(&log, &e) {
-                        _ if first == e => first,
+                        _ if e.lines().count() <= 1 => first,
                         Ok(()) => format!("{first}\nToàn bộ lỗi nằm trong file {}", log.display()),
                         Err(_) => first,
                     })

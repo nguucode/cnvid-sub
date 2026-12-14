@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T00:00:00Z",
+  "title": "Design System: china-sub",
+  "extensions": {
+    "colorMeta": {
+      "subtitle-yellow": { "role": "primary", "displayName": "Subtitle Yellow", "canonical": "#ffd21f", "tonalRamp": ["#2b2200", "#4d3d00", "#806600", "#b38f00", "#e6b800", "#ffd21f", "#ffe066", "#fff4c2"] },
+      "subtitle-yellow-hover": { "role": "primary", "displayName": "Subtitle Yellow Hover", "canonical": "#ffe066", "tonalRamp": ["#2b2200", "#4d3d00", "#806600", "#b38f00", "#e6b800", "#ffd21f", "#ffe066", "#fff4c2"] },
+      "fault-coral": { "role": "secondary", "displayName": "Fault Coral", "canonical": "#ff7a6b", "tonalRamp": ["#330a05", "#5c140b", "#8f2417", "#c23a2a", "#e85a49", "#ff7a6b", "#ffa89e", "#ffe1dd"] },
+      "house-dark": { "role": "neutral", "displayName": "House Dark", "canonical": "#0b0b0d", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "booth": { "role": "neutral", "displayName": "Booth", "canonical": "#111114", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "screen": { "role": "neutral", "displayName": "Screen", "canonical": "#17171b", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "raised": { "role": "neutral", "displayName": "Raised", "canonical": "#24242a", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "rule": { "role": "neutral", "displayName": "Rule", "canonical": "#3a3a40", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "caption-white": { "role": "neutral", "displayName": "Caption White", "canonical": "#f2f2ee", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "muted": { "role": "neutral", "displayName": "Muted", "canonical": "#a9a9b0", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "dim": { "role": "neutral", "displayName": "Dim", "canonical": "#8a8a92", "tonalRamp": ["#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#a9a9b0", "#f2f2ee"] },
+      "outline-black": { "role": "neutral", "displayName": "Outline Black", "canonical": "#000000", "tonalRamp": ["#000000", "#0b0b0d", "#111114", "#17171b", "#24242a", "#3a3a40", "#8a8a92", "#f2f2ee"] }
+    },
+    "typographyMeta": {
+      "percent": { "displayName": "Percent", "purpose": "Run progress at display size, top right of the frame. 52 when the frame is narrower than 520; the % sign is 0.36 of the size." },
+      "subtitle": { "displayName": "Subtitle", "purpose": "The status line: centred, black outline, yellow or coral. 26 when the frame is narrower than 520." },
+      "heading": { "displayName": "Heading", "purpose": "Title of the settings column." },
+      "filename": { "displayName": "Filename", "purpose": "Video name in the control bar, truncated." },
+      "detail": { "displayName": "Detail", "purpose": "The white line under the subtitle, up to four rows." },
+      "body": { "displayName": "Body", "purpose": "Radio labels, inputs, problem sentences." },
+      "button": { "displayName": "Button", "purpose": "All button labels." },
+      "step": { "displayName": "Step", "purpose": "Step list, clock and its label; SemiBold for the step in progress or stopped at." },
+      "small": { "displayName": "Small", "purpose": "Readiness notes, summary under the file name, settings hints." },
+      "group-label": { "displayName": "Group label", "purpose": "Capitalised legend over a radio group in the settings column only." }
+    },
+    "shadows": [
+      { "name": "subtitle-outline", "value": "black copies of the text at (+-2,+-2), (0,+-2.5), (+-2.5,0), no blur", "purpose": "Outline of the status line inside the frame. Not elevation." },
+      { "name": "detail-underlay", "value": "one black copy of the text at (0,1.5), no blur", "purpose": "Keeps the detail line legible under the subtitle." }
+    ],
+    "motion": [
+      { "name": "progress-ease", "value": "0.25s", "purpose": "Progress edge animates to its new fraction (egui animate_value_with_time)." },
+      { "name": "clock-repaint", "value": "500ms", "purpose": "Repaint interval while a run is in progress." },
+      { "name": "cancel-arm-window", "value": "4s", "purpose": "How long the second press of Huỷ is accepted." }
+    ],
+    "breakpoints": [
+      { "name": "narrow-frame", "value": "520px" },
+      { "name": "window-min", "value": "720x480" },
+      { "name": "window-default", "value": "900x600" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The single yellow action on screen: Chọn video, Dịch, or Lưu bản sao.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Dịch</button>",
+      "css": ".ds-btn { font: 600 15px Barlow, sans-serif; min-height: 40px; padding: 8px 18px; border-radius: 4px; cursor: pointer; } .ds-btn-primary { background: #ffd21f; color: #0b0b0d; border: none; } .ds-btn-primary:hover { background: #ffe066; } .ds-btn-primary:active { background: #ffd21f; } .ds-btn-primary:focus-visible { outline: 2px solid #f2f2ee; outline-offset: 3px; }"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Secondary actions and Huỷ.",
+      "html": "<button class=\"ds-btn ds-btn-outline\">Huỷ</button>",
+      "css": ".ds-btn { font: 600 15px Barlow, sans-serif; min-height: 40px; padding: 8px 18px; border-radius: 4px; cursor: pointer; } .ds-btn-outline { background: transparent; color: #f2f2ee; border: 1.5px solid #f2f2ee; } .ds-btn-outline:hover, .ds-btn-outline:active { background: #24242a; } .ds-btn-outline:focus-visible { outline: 2px solid #f2f2ee; outline-offset: 3px; }"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Opens and closes the settings column.",
+      "html": "<button class=\"ds-btn ds-btn-quiet\">Cài đặt</button>",
+      "css": ".ds-btn { font: 600 15px Barlow, sans-serif; min-height: 40px; padding: 8px 18px; border-radius: 4px; cursor: pointer; } .ds-btn-quiet { background: transparent; color: #a9a9b0; border: 1px solid #3a3a40; } .ds-btn-quiet:hover, .ds-btn-quiet:active { background: #24242a; color: #f2f2ee; } .ds-btn-quiet:focus-visible { outline: 2px solid #f2f2ee; outline-offset: 3px; }"
+    },
+    {
+      "name": "Status Line",
+      "kind": "custom",
+      "refersTo": "subtitle-line",
+      "description": "The run's state as one outlined yellow sentence with a white detail line beneath, inside the frame.",
+      "html": "<div class=\"ds-screen\"><div class=\"ds-subtitle\">Đã dịch 412 trên 960 dòng</div><div class=\"ds-detail\">Bước 4 trên 5</div></div>",
+      "css": ".ds-screen { background: #17171b; border: 1px solid #3a3a40; padding: 60px 32px 30px; text-align: center; } .ds-subtitle { font: 800 34px Barlow, sans-serif; color: #ffd21f; text-shadow: -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000, 0 2.5px 0 #000, 0 -2.5px 0 #000, 2.5px 0 0 #000, -2.5px 0 0 #000; } .ds-detail { font: 600 16px Barlow, sans-serif; color: #f2f2ee; margin-top: 8px; text-shadow: 0 1.5px 0 #000; }"
+    },
+    {
+      "name": "Status Line, Error",
+      "kind": "custom",
+      "refersTo": "subtitle-line-error",
+      "description": "Failure, refused file or blocked translation: coral line, detail says what to do.",
+      "html": "<div class=\"ds-screen\"><div class=\"ds-subtitle-err\">Chưa dịch được</div><div class=\"ds-detail\">Chưa nhập API key. Nhập key trong Cài đặt, hoặc chọn cách dịch khác.</div></div>",
+      "css": ".ds-screen { background: #17171b; border: 1px solid #3a3a40; padding: 60px 32px 30px; text-align: center; } .ds-subtitle-err { font: 800 34px Barlow, sans-serif; color: #ff7a6b; text-shadow: -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000, 0 2.5px 0 #000, 0 -2.5px 0 #000, 2.5px 0 0 #000, -2.5px 0 0 #000; } .ds-detail { font: 600 16px Barlow, sans-serif; color: #f2f2ee; margin-top: 8px; text-shadow: 0 1.5px 0 #000; }"
+    },
+    {
+      "name": "Step List",
+      "kind": "custom",
+      "refersTo": "screen-frame",
+      "description": "Pipeline steps with circle markers: done, in progress, not reached.",
+      "html": "<ul class=\"ds-steps\"><li class=\"ds-step ds-step-done\">Đọc lời gốc · 0:09</li><li class=\"ds-step ds-step-now\">Dịch · 0:04</li><li class=\"ds-step ds-step-todo\">Soát đối kháng và sửa</li></ul>",
+      "css": ".ds-steps { list-style: none; margin: 0; padding: 18px 30px; background: #17171b; } .ds-step { font: 400 14px Barlow, sans-serif; line-height: 25px; padding-left: 14px; position: relative; } .ds-step::before { content: ''; position: absolute; left: -4px; top: 9px; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; } .ds-step-done { color: #a9a9b0; } .ds-step-done::before { background: #a9a9b0; } .ds-step-now { color: #f2f2ee; font-weight: 600; } .ds-step-now::before { background: #ffd21f; width: 9px; height: 9px; left: -5px; top: 8px; } .ds-step-todo { color: #8a8a92; } .ds-step-todo::before { border: 1px solid #8a8a92; }"
+    },
+    {
+      "name": "Progress Edge",
+      "kind": "custom",
+      "refersTo": "progress-edge",
+      "description": "Square 6px bar along the bottom of the frame; fill turns dim when a run stops short.",
+      "html": "<div class=\"ds-track\"><div class=\"ds-fill\" style=\"width:52%\"></div></div>",
+      "css": ".ds-track { height: 6px; background: #3a3a40; } .ds-fill { height: 100%; background: #ffd21f; transition: width 0.25s; }"
+    },
+    {
+      "name": "Readiness Notes",
+      "kind": "custom",
+      "refersTo": "small",
+      "description": "Grey statements of what is installed; coral with a dot only when something is missing.",
+      "html": "<div class=\"ds-ready\"><span class=\"ds-ready-ok\">ffmpeg đã cài</span><span class=\"ds-ready-bad\">Claude API chưa dùng được</span></div>",
+      "css": ".ds-ready { background: #0b0b0d; padding: 16px 24px; font: 400 13px Barlow, sans-serif; display: flex; gap: 20px; justify-content: flex-end; } .ds-ready-ok { color: #a9a9b0; } .ds-ready-bad { color: #ff7a6b; } .ds-ready-bad::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #ff7a6b; margin-right: 10px; }"
+    },
+    {
+      "name": "Settings Group",
+      "kind": "input",
+      "refersTo": "settings-column",
+      "description": "Capitalised group label over stock radios and a text input, on the Booth column.",
+      "html": "<div class=\"ds-settings\"><div class=\"ds-group\">NGUỒN LỜI GỐC</div><label class=\"ds-radio\"><input type=\"radio\" name=\"ds-src\" checked> Tự nhận diện</label><label class=\"ds-radio\"><input type=\"radio\" name=\"ds-src\"> Nghe giọng nói</label><input class=\"ds-input\" placeholder=\"API key: sk-ant-...\"></div>",
+      "css": ".ds-settings { background: #111114; padding: 18px 24px; width: 252px; color: #f2f2ee; font: 400 15px Barlow, sans-serif; } .ds-group { font: 600 12.5px Barlow, sans-serif; color: #a9a9b0; margin: 0 0 7px; } .ds-radio { display: block; margin-bottom: 5px; } .ds-radio input { accent-color: #f2f2ee; } .ds-input { width: 100%; box-sizing: border-box; background: #17171b; color: #f2f2ee; border: 1px solid #3a3a40; border-radius: 4px; padding: 6px 8px; font: inherit; caret-color: #ffd21f; } .ds-input:hover { border-color: #a9a9b0; } .ds-input:focus-visible { outline: 2px solid #f2f2ee; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "\"Dải phụ đề\" (The Subtitle Strip)",
+    "overview": "The window is a cinema screen that subtitles its own progress. A near-black house surrounds one slightly lifted frame, and whatever the run is doing right now is written across the lower part of that frame as a single heavy yellow line with a black outline, the way a subtitle sits on a film. The line is large enough to read from across a desk, and it never moves: the reader learns one place to look and the state comes to them.\n\nEverything else is quiet on purpose. The step list, the clock, the file name and the readiness notes are grey or off-white and small; they are there when the reader leans in. Colour is rationed so that yellow always means \"this is the state of the run, or the one thing to press\", and coral always means \"something needs fixing\". The system refuses the grey settings-form utility that converters usually ship: settings live in a side column that stays closed during the daily run.\n\nThe surface is one native Windows window drawn with egui. All sizes below are logical points; there is no CSS. Tokens are the constants at the top of `src/gui.rs` and the values set in its `theme` function.",
+    "keyCharacteristics": [
+      "One dark frame, one yellow status line in a fixed position, one yellow action.",
+      "Barlow in three weights (Regular, SemiBold, ExtraBold), embedded, with Vietnamese diacritics.",
+      "Flat tonal layering: five near-black steps, no drop shadows, hairline rules.",
+      "Square frame and progress edge; controls carry a 4px corner.",
+      "Text and painted dots only. No icons, no emoji, no illustration."
+    ],
+    "rules": [
+      { "name": "The Reserved Yellow Rule", "body": "Yellow appears in four places a reader meets every run: the status line, the progress edge, the single primary action, and the marker of the step in progress. Its only other uses are transient input feedback (drop-target border, caret, selection). Nothing decorative is ever yellow.", "section": "colors" },
+      { "name": "The One Primary Rule", "body": "At most one yellow button is on screen. With no video it is \"Chọn video…\"; with a video it is \"Dịch\" and \"Chọn video…\" drops to outline; when done it is \"Lưu bản sao…\". While running there is none: \"Huỷ\" is an outline button.", "section": "colors" },
+      { "name": "The Coral Means Fix Rule", "body": "Errors and blockers use Fault Coral, never yellow. A cancelled run is not an error and keeps the yellow line.", "section": "colors" },
+      { "name": "The Grey Until Wrong Rule", "body": "Readiness text is Muted while everything is in place. It takes coral, and gains a coral dot, only when something needs fixing.", "section": "colors" },
+      { "name": "The Fixed Cell Rule", "body": "egui cannot switch on tabular figures and Barlow's digits differ in width, so the running clock is painted digit by digit, right-aligned, each digit centred in a cell the width of \"0\" (`tabular`). Any number that ticks while the reader watches is drawn this way.", "section": "typography" },
+      { "name": "The Still Line Rule", "body": "The status line is anchored from the bottom of the frame: 30 of clearance, then room for two detail rows whether or not there is a detail, then the line. It therefore sits at the same height in every state, and only moves up if a detail runs to three or four rows.", "section": "layout" }
+    ],
+    "dos": [
+      "Do state the run's condition as one sentence in the status line, at its fixed position, in every state, including empty, blocked, cancelled and failed.",
+      "Do keep yellow (#ffd21f) to the status line, the progress edge, the single primary button and the in-progress step marker, plus drop-target border, caret and selection.",
+      "Do use Fault Coral (#ff7a6b) for anything the reader must fix, and say what to do next in the detail line.",
+      "Do keep readiness and secondary text in Muted (#a9a9b0) until something is wrong.",
+      "Do draw ticking numbers with the fixed-cell painter so they do not jitter.",
+      "Do keep the black outline on text set inside the frame; it is what makes it a subtitle.",
+      "Do guard a destructive action on a long run with a second press of the same button.",
+      "Do build new controls from the three button kinds and the stock radio and text input as themed."
+    ],
+    "donts": [
+      "Don't show two yellow buttons at once, or colour a cancel or secondary action yellow.",
+      "Don't use yellow for an error, or coral for a state that needs no fixing (a cancelled run stays yellow).",
+      "Don't add icons, emoji or glyph marks; markers are painted circles and everything else is words.",
+      "Don't put drop shadows, glows or gradients on panels and controls; depth is the five-step neutral stack and 1px rules.",
+      "Don't apply the black text outline outside the frame.",
+      "Don't round the frame or the progress edge; 4 is for controls only.",
+      "Don't let a state change move the status line or the buttons' right edge.",
+      "Don't use capitalised group labels outside the settings column's control groups."
+    ]
+  }
+}
