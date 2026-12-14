@@ -40,14 +40,14 @@ Hướng dẫn từng bước cho người không rành máy tính, kể cả c�
 
 1. **Lấy lời gốc tiếng Trung.** Đầu tiên lấy tối đa 20 frame (10 giây một frame) để xem video có sub cứng không. Có thì đọc bằng OCR, không có thì nghe giọng nói. Video được giải mã bằng ffmpeg.
    - **OCR sub cứng:** model PP-OCRv4 chạy trên ONNX Runtime (crate [paddle-ocr-rs](https://crates.io/crates/paddle-ocr-rs)). Đọc 4 frame mỗi giây ở vùng dưới khung hình, bỏ chữ ở hai góc (thường là watermark), rồi gộp các frame cùng một câu thành một dòng. Chữ sub cứng đúng như tác giả viết, nên chính xác hơn ASR.
-   - **Nhận dạng giọng nói:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) `large-v3-turbo` (bản nén q5_0) qua crate [whisper-rs](https://crates.io/crates/whisper-rs), chạy CPU. Âm thanh được cắt theo khoảng lặng bằng Silero VAD rồi nhận dạng từng đoạn, nên mỗi câu nói là một dòng và mốc giờ khớp tiếng.
+   - **Nhận dạng giọng nói:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) `large-v3-turbo` (bản nén q5_0) qua crate [whisper-rs](https://crates.io/crates/whisper-rs), chạy GPU qua Vulkan (card NVIDIA, AMD, Intel đều được). Âm thanh được cắt theo khoảng lặng bằng Silero VAD rồi nhận dạng từng đoạn, nên mỗi câu nói là một dòng và mốc giờ khớp tiếng.
    - Lời gốc được lưu vào `<video>.zh.ocr.json` hoặc `<video>.zh.asr.json`, nên lần chạy lại sẽ bỏ qua bước này.
 2. **Glossary:** Claude đọc toàn bộ lời gốc, chốt thể loại, nhân vật, xưng hô và tên riêng. Glossary chỉ dùng làm ngữ cảnh cho bước dịch và soát, không ghi ra file.
 3. **Dịch:** chia lô 120 dòng, mỗi lô kèm vài dòng trước và sau làm ngữ cảnh. Output là JSON theo schema, ghép lại theo `id`; dòng nào thiếu thì gửi lại.
 4. **Soát đối kháng:** một lượt Claude chỉ đi tìm lỗi và sửa.
 5. **Kiểm tự động:** tìm dòng dịch rỗng, dòng còn chữ Hán, dòng quá 22 ký tự/giây, rồi ghi kết quả vào `note` và xuất CSV.
 
-Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). File này được nhúng vào exe lúc build, nên sửa xong phải build lại. Lý do chọn công cụ ban đầu (bản Python) nằm trong [docs/research/zh-vi-subtitle-pipeline.md](docs/research/zh-vi-subtitle-pipeline.md).
+Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). File này được nhúng vào exe lúc build, nên sửa xong phải build lại. Bản đầu của tool viết bằng Python (xem lịch sử git); lý do chọn công cụ hồi đó nằm trong [docs/research/zh-vi-subtitle-pipeline.md](docs/research/zh-vi-subtitle-pipeline.md).
 
 ## Tuỳ chỉnh (biến môi trường)
 
@@ -58,21 +58,21 @@ Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). File này đ�
 
 ## Build từ mã nguồn
 
-Cần Rust (MSVC), CMake và libclang (whisper.cpp được build từ mã nguồn):
+Cần Rust (MSVC), CMake, libclang và [Vulkan SDK](https://vulkan.lunarg.com/) với biến `VULKAN_SDK` (whisper.cpp được build từ mã nguồn). Trên Windows nên đặt `CARGO_TARGET_DIR` thành một đường dẫn ngắn như `C:\t`, vì bước build shader Vulkan dễ vượt giới hạn 260 ký tự:
 
 ```powershell
 cargo build --release
 ```
 
 ```powershell
-.\install.ps1 -Exe target\release\china-sub.exe
+.\install.ps1 -Exe C:\t\release\china-sub.exe
 ```
 
 Phát hành: gắn tag `v*` rồi push, GitHub Actions build `china-sub.exe` và đưa lên Releases.
 
 ## Chưa làm
 
-- **Nhận dạng giọng nói bằng GPU:** hiện chỉ chạy CPU. whisper-rs có feature `cuda` và `vulkan` nhưng cần CUDA Toolkit hoặc Vulkan SDK lúc build.
+- **Máy không có GPU:** nhận dạng giọng nói chạy CPU rất chậm (khoảng 2 phút cho mỗi câu nói trên CPU 6 nhân). Video có sub cứng thì không bị ảnh hưởng vì dùng OCR.
 - **Chuyển phồn thể sang giản thể:** bản Python dùng OpenCC, bản Rust giữ nguyên chữ như nguồn. Claude dịch được cả hai.
 - **Sub cứng nằm giữa hoặc trên đầu khung hình:** OCR chỉ đọc vùng từ 55% chiều cao trở xuống. Sub đặt chỗ khác thì đặt `CHINA_SUB_SOURCE=asr`.
 - **File phụ đề `.srt`/`.ass` và gắn cứng sub vào video:** không làm, tool chỉ xuất CSV.

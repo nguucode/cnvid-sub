@@ -5,7 +5,7 @@ edition = "2021"
 description = "Video tiếng Trung -> CSV phụ đề tiếng Việt"
 
 [dependencies]
-whisper-rs = "0.16"
+whisper-rs = { version = "0.16", features = ["vulkan"] }   # GPU qua Vulkan: NVIDIA, AMD, Intel; build cần Vulkan SDK
 paddle-ocr-rs = "0.6"
 ort = "=2.0.0-rc.10"   # đúng bản paddle-ocr-rs 0.6 được viết cho; bật default-features để tải sẵn ONNX Runtime
 image = { version = "0.25", default-features = false }

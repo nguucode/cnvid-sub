@@ -4,13 +4,22 @@ on:
     tags: ['v*']
 permissions:
   contents: write
+env:
+  CARGO_TARGET_DIR: C:\t   # build shader Vulkan vượt giới hạn 260 ký tự nếu để trong thư mục checkout
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Vulkan SDK (whisper.cpp chạy GPU)
+        run: |
+          curl.exe -sSL -o vk.exe https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe
+          Start-Process .\vk.exe -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install' -Wait
+          $sdk = (Get-ChildItem C:\VulkanSDK | Select-Object -Last 1).FullName
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
       - run: cargo test --release
       - run: cargo build --release
-      - run: gh release create $env:GITHUB_REF_NAME target/release/china-sub.exe --generate-notes
+      - run: gh release create $env:GITHUB_REF_NAME C:\t\release\china-sub.exe --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

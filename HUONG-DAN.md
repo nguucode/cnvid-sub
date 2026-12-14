@@ -54,7 +54,7 @@ Cách khác: mở thư mục `%LOCALAPPDATA%\Programs\china-sub` rồi kéo vide
 
 Tool báo tiến độ qua từng bước, từ `[0/4]` đến `[4/4]`. Khi thấy dòng `Xong trong ...` là xong.
 
-Tool nhận dạng giọng nói bằng CPU nên video không có chữ Trung in sẵn trên hình sẽ chạy lâu hơn video có sẵn chữ.
+Máy không có card đồ họa thì video không có chữ Trung in sẵn trên hình sẽ chạy rất lâu, vì tool phải nghe giọng nói bằng CPU.
 
 ### Kết quả
 

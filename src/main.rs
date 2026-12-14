@@ -162,7 +162,7 @@ fn whisper_models() -> Res<(PathBuf, PathBuf)> {
 
 fn transcribe(video: &Path) -> Res<Vec<Row>> {
     use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext, WhisperVadContextParams, WhisperVadParams};
-    println!("[1/4] Nhận dạng giọng nói (whisper large-v3-turbo, CPU)");
+    println!("[1/4] Nhận dạng giọng nói (whisper large-v3-turbo; có GPU thì chạy GPU qua Vulkan)");
     let (model, vad) = whisper_models()?;
     let audio = audio_16k(video)?;
     whisper_rs::install_logging_hooks(); // không bật backend log nào: nuốt log của whisper.cpp
