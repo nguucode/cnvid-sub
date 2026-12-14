@@ -6,11 +6,15 @@ Tool này nhận một video tiếng Trung và làm ra phụ đề tiếng Việ
 
 ## Phần 1. Cài đặt (làm một lần)
 
-### Bước 1. Giải nén
+### Bước 1. Chạy lệnh cài
 
-Giải nén file zip vào một thư mục có đường dẫn ngắn, ví dụ `D:\china-sub`. Không nên để trong Desktop hay thư mục có tên quá dài.
+Bấm phím **Windows**, gõ `PowerShell`, bấm Enter. Một cửa sổ xanh hoặc đen hiện ra. Copy dòng dưới đây, dán vào cửa sổ đó (chuột phải để dán) rồi bấm Enter:
 
-Trong thư mục sẽ có `setup.bat`, `run.bat` và vài file khác. Đừng xoá hay di chuyển riêng file nào.
+```powershell
+irm https://raw.githubusercontent.com/nguucode/china-sub/main/install.ps1 | iex
+```
+
+Lệnh này tự cài tool, cài thêm các chương trình tool cần (ffmpeg, Visual C++ runtime) và tải về khoảng 600 MB dữ liệu nhận dạng chữ và giọng nói. Mất 5–15 phút tuỳ mạng. Thấy dòng `Da cai: ...` là xong.
 
 ### Bước 2. Tạo key Claude
 
@@ -22,19 +26,17 @@ Tool dùng Claude để dịch, nên mỗi người cần một "key" (mã truy 
 
 Giữ key như giữ mật khẩu. Không gửi key cho người khác, vì ai có key cũng tiêu được tiền trong tài khoản của bạn.
 
-### Bước 3. Chạy `setup.bat`
+### Bước 3. Lưu key vào máy
 
-Bấm đúp vào `setup.bat`. Một cửa sổ đen hiện ra:
+Trong cửa sổ PowerShell, gõ lệnh dưới đây, thay `sk-ant-...` bằng key của bạn, rồi bấm Enter:
 
-1. Tool tự cài một chương trình tên **uv**, mất khoảng một phút.
-2. Khi cửa sổ hỏi `Key:`, dán key vừa copy vào (chuột phải để dán) rồi bấm Enter.
-3. Thấy chữ `Xong` là được. Bấm phím bất kỳ để đóng.
+```powershell
+setx ANTHROPIC_API_KEY "sk-ant-..."
+```
 
-Nếu Windows hiện cảnh báo "Windows protected your PC", bấm **More info → Run anyway**. Cảnh báo này hiện với mọi file `.bat` tải từ mạng về.
+Sau đó **đóng cửa sổ PowerShell**. Key chỉ có hiệu lực với các cửa sổ mở sau lúc này.
 
-### Bước 4 (nếu máy có card đồ họa NVIDIA)
-
-Cập nhật driver NVIDIA lên bản mới, qua GeForce Experience hoặc trang của NVIDIA. Có card NVIDIA thì tool chạy nhanh hơn nhiều. Không có thì vẫn chạy được, chỉ chậm hơn.
+Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 và 3: tool sẽ dịch qua Claude Code.
 
 ---
 
@@ -42,11 +44,17 @@ Cập nhật driver NVIDIA lên bản mới, qua GeForce Experience hoặc trang
 
 ### Dịch một video
 
-**Kéo file video thả lên `run.bat`.** Muốn dịch nhiều video thì kéo nhiều video cùng lúc.
+Mở cửa sổ PowerShell mới, gõ `china-sub`, một dấu cách, rồi **kéo file video thả vào cửa sổ** (đường dẫn video tự hiện ra) và bấm Enter. Ví dụ:
 
-Một cửa sổ đen hiện ra và báo tiến độ qua từng bước, từ `[0/4]` đến `[4/4]`. Khi thấy dòng `Xong trong ...` thì bấm phím bất kỳ để đóng.
+```powershell
+china-sub "D:\video\tap-1.mp4"
+```
 
-**Lần chạy đầu tiên khá lâu**, có thể 10–20 phút, vì tool phải tải về khoảng 1–3 GB. Từ lần thứ hai trở đi thì nhanh: một video vài phút thường xong trong 5–10 phút.
+Cách khác: mở thư mục `%LOCALAPPDATA%\Programs\china-sub` rồi kéo video thả lên file `china-sub.exe`. Muốn dịch nhiều video thì kéo nhiều video cùng lúc.
+
+Tool báo tiến độ qua từng bước, từ `[0/4]` đến `[4/4]`. Khi thấy dòng `Xong trong ...` là xong.
+
+Tool nhận dạng giọng nói bằng CPU nên video không có chữ Trung in sẵn trên hình sẽ chạy lâu hơn video có sẵn chữ.
 
 ### Kết quả
 
@@ -60,11 +68,11 @@ Chụp màn hình cửa sổ đen gửi cho người đưa tool cho bạn. Một
 
 | Cửa sổ báo | Cách xử lý |
 |---|---|
-| `Chua cai uv` | Chạy lại `setup.bat`. Nếu vẫn báo vậy, khởi động lại máy rồi thử lại. |
-| `Chưa có key Claude API` | Chạy lại `setup.bat` và dán key. Sau đó đóng mọi cửa sổ đen rồi thử lại. |
-| Lỗi có chữ `401` hoặc `authentication` | Key sai hoặc đã bị xoá. Tạo key mới rồi chạy lại `setup.bat`. Nếu `setup.bat` báo "Da co ANTHROPIC_API_KEY", nhờ người đưa tool hướng dẫn đổi key. |
+| `china-sub` không được nhận là lệnh | Đóng cửa sổ PowerShell, mở cửa sổ mới rồi thử lại. Nếu vẫn vậy, chạy lại lệnh cài ở Phần 1. |
+| `Không chạy được ffmpeg` | Chạy `winget install Gyan.FFmpeg` trong PowerShell, mở cửa sổ mới rồi thử lại. |
+| `Không có ANTHROPIC_API_KEY` | Làm lại bước 2 và 3 ở Phần 1, rồi mở cửa sổ PowerShell mới. |
+| Lỗi có chữ `401` hoặc `authentication` | Key sai hoặc đã bị xoá. Tạo key mới rồi chạy lại lệnh `setx` ở bước 3. |
 | Lỗi có chữ `credit` hoặc `billing` | Tài khoản Claude hết tiền. Nạp thêm ở mục Billing. |
-| Lỗi có chữ `cudnn`, `cublas` hoặc `.dll` | Lỗi card đồ họa. Kéo video vào **`run-cpu.bat`** thay cho `run.bat`. Tool sẽ chạy bằng CPU, chậm hơn nhưng vẫn ra kết quả. |
 | `Không đọc được lời thoại nào` | Video không có tiếng nói tiếng Trung và cũng không có chữ Trung trên hình. |
 | Phụ đề lệch giờ, sai câu, sai tên nhân vật | Mở file `.csv` bằng Excel và sửa cột **vi**. Khi lưu chọn kiểu **CSV UTF-8 (Comma delimited)**. |
 

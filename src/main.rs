@@ -1,0 +1,827 @@
+//! Video tiếng Trung -> <video>.csv (id, start, end, zh, vi, note).
+//!
+//!     china-sub "video.mp4"        (hoặc kéo video thả vào china-sub.exe)
+//!     china-sub --setup            tải sẵn mọi model, kiểm ffmpeg và Claude
+//!
+//! Cần `ffmpeg` trong PATH hoặc nằm cạnh exe. Biến môi trường (tuỳ chọn):
+//!     ANTHROPIC_API_KEY   key Claude API. Không có thì dịch qua Claude Code CLI (`claude -p`, tính vào gói subscription)
+//!     CHINA_SUB_MODEL     model dịch, mặc định claude-opus-5-5
+//!     CHINA_SUB_SOURCE    auto | ocr | asr, mặc định auto: video có sub cứng tiếng Trung thì OCR, không thì nghe giọng nói
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const STYLE_GUIDE: &str = include_str!("../docs/STYLE_GUIDE.md");
+const OCR_STEP: f64 = 0.25; // giây giữa hai frame OCR
+const OCR_TOP: f64 = 0.55; // chỉ đọc phần khung hình từ 55% chiều cao trở xuống (vùng sub)
+const CHUNK: usize = 120; // số dòng mỗi lượt dịch
+const CONTEXT: usize = 8; // số dòng đã dịch gửi kèm làm ngữ cảnh
+const MAX_CPS: f64 = 22.0; // ký tự/giây, theo STYLE_GUIDE mục 4
+const HF: &str = "https://huggingface.co";
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct Row {
+    id: u32,
+    start: f64,
+    end: f64,
+    zh: String,
+    #[serde(default, skip_serializing)]
+    vi: String,
+    #[serde(default, skip_serializing)]
+    note: String,
+}
+
+fn has_han(s: &str) -> bool {
+    s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+}
+
+fn fmt_ts(sec: f64) -> String {
+    let ms = (sec * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+// ---------- Model ----------
+
+/// Model tải về một lần vào %LOCALAPPDATA%\china-sub\models, lần sau dùng lại.
+fn model_file(name: &str, url: &str) -> Res<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    let dir = base.join("china-sub").join("models");
+    let path = dir.join(name);
+    if path.exists() {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(&dir)?;
+    println!("  Tải model {name} (chỉ lần đầu)...");
+    let part = dir.join(format!("{name}.part"));
+    let mut resp = ureq::get(url).call()?;
+    let mut src = resp.body_mut().with_config().limit(u64::MAX).reader();
+    let mut dst = std::fs::File::create(&part)?;
+    let (mut buf, mut done, mut shown) = (vec![0u8; 1 << 20], 0u64, 0u64);
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n])?;
+        done += n as u64;
+        if done - shown >= 100 << 20 {
+            shown = done;
+            println!("    {} MB", done >> 20);
+        }
+    }
+    drop(dst);
+    std::fs::rename(&part, &path)?; // tải dở thì chỉ còn file .part, không bị coi là model hỏng
+    Ok(path)
+}
+
+// ---------- ffmpeg ----------
+
+fn ffmpeg(video: &Path, before_input: &[&str], after_input: &[&str]) -> Res<Child> {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin"])
+        .args(before_input)
+        .arg("-i")
+        .arg(video)
+        .args(after_input)
+        .arg("-")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("Không chạy được ffmpeg ({e}). Cài bằng lệnh: winget install Gyan.FFmpeg").into())
+}
+
+/// Các frame của vùng sub (từ OCR_TOP trở xuống, nửa độ phân giải là đủ cho chữ sub), theo filter `fps`.
+struct Frames {
+    child: Child,
+    out: BufReader<ChildStdout>,
+}
+
+impl Frames {
+    fn new(video: &Path, before_input: &[&str], fps: &str, limit: Option<&str>) -> Res<Self> {
+        let vf = format!("fps={fps},crop=iw:ih*{:.2}:0:ih*{OCR_TOP:.2},scale=iw/2:-2", 1.0 - OCR_TOP);
+        let mut args = vec!["-an", "-vf", &vf, "-f", "image2pipe", "-c:v", "ppm"];
+        if let Some(n) = limit {
+            args.extend(["-frames:v", n]);
+        }
+        let mut child = ffmpeg(video, before_input, &args)?;
+        let out = BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
+        Ok(Self { child, out })
+    }
+}
+
+impl Iterator for Frames {
+    type Item = image::RgbImage;
+    /// Đọc một ảnh PPM (P6): header "P6\nW H\n255\n" rồi W*H*3 byte RGB.
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut head = Vec::new();
+        for _ in 0..3 {
+            if self.out.read_until(b'\n', &mut head).ok()? == 0 {
+                return None;
+            }
+        }
+        let head = String::from_utf8(head).ok()?;
+        let mut it = head.split_ascii_whitespace().skip(1);
+        let (w, h): (u32, u32) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+        let mut data = vec![0u8; (w * h * 3) as usize];
+        self.out.read_exact(&mut data).ok()?;
+        image::RgbImage::from_raw(w, h, data)
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Âm thanh mono 16 kHz dạng f32, đúng định dạng Whisper cần.
+fn audio_16k(video: &Path) -> Res<Vec<f32>> {
+    let out = ffmpeg(video, &[], &["-vn", "-ac", "1", "-ar", "16000", "-f", "f32le"])?.wait_with_output()?;
+    Ok(out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+}
+
+// ---------- ASR ----------
+
+/// (model Whisper, model VAD Silero)
+fn whisper_models() -> Res<(PathBuf, PathBuf)> {
+    Ok((
+        model_file("ggml-large-v3-turbo-q5_0.bin", &format!("{HF}/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"))?,
+        model_file("ggml-silero-v5.1.2.bin", &format!("{HF}/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin"))?,
+    ))
+}
+
+fn transcribe(video: &Path) -> Res<Vec<Row>> {
+    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext, WhisperVadContextParams, WhisperVadParams};
+    println!("[1/4] Nhận dạng giọng nói (whisper large-v3-turbo, CPU)");
+    let (model, vad) = whisper_models()?;
+    let audio = audio_16k(video)?;
+    whisper_rs::install_logging_hooks(); // không bật backend log nào: nuốt log của whisper.cpp
+
+    // Tự cắt theo khoảng lặng rồi nhận dạng từng đoạn: mỗi câu nói một dòng, mốc giờ lấy từ VAD nên khớp tiếng.
+    // (Để whisper.cpp tự làm VAD thì nó gộp nhiều câu cách nhau cả giây thành một dòng dài.)
+    let mut vp = WhisperVadParams::new();
+    vp.set_min_silence_duration(400); // ms im lặng thì coi là hết câu
+    vp.set_max_speech_duration(12.0); // nói liền quá 12 s thì cắt ở chỗ lặng nhất
+    vp.set_speech_pad(100);
+    let spans: Vec<(f64, f64)> = WhisperVadContext::new(&vad.to_string_lossy(), WhisperVadContextParams::default())?
+        .segments_from_samples(vp, &audio)?
+        .map(|s| (s.start as f64 / 100.0, s.end as f64 / 100.0))
+        .collect();
+
+    let ctx = WhisperContext::new_with_params(&model, WhisperContextParameters::default())?;
+    let mut state = ctx.create_state()?;
+    let mut rows = Vec::new();
+    for (start, end) in spans {
+        let mut p = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
+        p.set_language(Some("zh"));
+        p.set_initial_prompt("以下是普通话的句子。"); // đẩy Whisper ra giản thể
+        p.set_no_context(true); // giảm lặp câu/hallucination
+        p.set_n_threads(std::thread::available_parallelism().map_or(4, |n| (n.get() as i32 / 2).max(1))); // số nhân thật; siêu phân luồng làm whisper chậm đi
+        p.set_print_special(false);
+        p.set_print_progress(false);
+        p.set_print_realtime(false);
+        p.set_print_timestamps(false);
+        let (a, b) = ((start * 16000.0) as usize, ((end * 16000.0) as usize).min(audio.len()));
+        let mut clip = audio[a.min(b)..b].to_vec();
+        clip.resize(clip.len().max(17600) + 3200, 0.0); // whisper.cpp không nhận đoạn dưới 1 s; thêm chút im lặng ở đuôi
+        state.full(p, &clip)?;
+        let text: String = state.as_iter().filter_map(|seg| seg.to_str_lossy().ok().map(|t| t.trim().to_string())).collect();
+        if !text.is_empty() {
+            println!("  {} {text}", fmt_ts(start));
+            rows.push(Row { id: rows.len() as u32 + 1, start, end, zh: text, ..Default::default() });
+        }
+    }
+    Ok(rows)
+}
+
+// ---------- OCR sub cứng ----------
+// Cách làm giống video-subtitle-extractor (cắt vùng sub, OCR theo frame, gộp dòng trùng), model PP-OCR chạy trên ONNX Runtime.
+
+type Ocr = paddle_ocr_rs::ocr_lite::OcrLite;
+
+fn ocr_engine() -> Res<Ocr> {
+    let f = |name: &str, dir: &str| model_file(name, &format!("{HF}/SWHL/RapidOCR/resolve/main/{dir}/{name}"));
+    let det = f("ch_PP-OCRv4_det_infer.onnx", "PP-OCRv4")?;
+    let cls = f("ch_ppocr_mobile_v2.0_cls_infer.onnx", "PP-OCRv1")?;
+    let rec = f("ch_PP-OCRv4_rec_infer.onnx", "PP-OCRv4")?;
+    let mut eng = Ocr::new();
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+    eng.init_models(&det.to_string_lossy(), &cls.to_string_lossy(), &rec.to_string_lossy(), threads)?;
+    Ok(eng)
+}
+
+/// Chữ Hán của dòng sub trong frame; "" nếu không có.
+fn ocr_text(eng: &mut Ocr, img: &image::RgbImage) -> String {
+    let Ok(res) = eng.detect(img, 50, 1024, 0.5, 0.3, 1.6, false, false) else { return String::new() };
+    let w = img.width() as f64;
+    let mut parts: Vec<(u32, u32, String)> = res
+        .text_blocks
+        .into_iter()
+        .filter(|b| {
+            let cx = (b.box_points[0].x + b.box_points[2].x) as f64 / 2.0;
+            // Bỏ chữ rác, chữ không phải tiếng Trung và watermark ở hai góc.
+            b.text_score >= 0.9 && has_han(&b.text) && 0.2 * w < cx && cx < 0.8 * w
+        })
+        .map(|b| ((b.box_points[0].y as f64 / 15.0).round() as u32, b.box_points[0].x, b.text))
+        .collect();
+    parts.sort();
+    parts.into_iter().map(|p| p.2).collect()
+}
+
+/// Lấy tối đa 20 frame (mỗi 10 giây một frame); ≥ 30% có chữ ở vùng sub thì coi là video có sub cứng.
+fn has_hardsub(video: &Path, eng: &mut Ocr) -> Res<bool> {
+    let frames: Vec<_> = Frames::new(video, &["-skip_frame", "nokey"], "1/10", Some("20"))?.collect();
+    let hits = frames.iter().filter(|f| !ocr_text(eng, f).is_empty()).count();
+    Ok(!frames.is_empty() && hits * 10 >= frames.len() * 3)
+}
+
+fn similar(a: &str, b: &str) -> bool {
+    strsim::normalized_levenshtein(a, b) >= 0.6
+}
+
+/// Gộp chuỗi (giây, chữ đọc được ở frame đó) thành các dòng sub.
+fn merge_frames(frames: impl Iterator<Item = (f64, String)>) -> Vec<Row> {
+    struct Seg {
+        start: f64,
+        end: f64,
+        seen: HashMap<String, u32>,
+    }
+    impl Seg {
+        fn best(&self) -> &str {
+            // Chữ xuất hiện nhiều frame nhất; hoà thì lấy chuỗi nhỏ hơn cho kết quả ổn định.
+            self.seen.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|x| x.0.as_str()).unwrap()
+        }
+    }
+    fn close(rows: &mut Vec<Row>, seg: Option<Seg>) {
+        let Some(seg) = seg else { return };
+        if seg.end - seg.start < 0.5 {
+            return; // chữ nháy một frame: bỏ
+        }
+        let text = seg.best();
+        if let Some(last) = rows.last_mut() {
+            if similar(text, &last.zh) && seg.start - last.end <= 0.6 {
+                last.end = seg.end; // OCR hụt một frame giữa cùng một câu
+                return;
+            }
+        }
+        println!("  {} {text}", fmt_ts(seg.start));
+        rows.push(Row { id: rows.len() as u32 + 1, start: seg.start, end: seg.end, zh: text.to_string(), ..Default::default() });
+    }
+
+    let (mut rows, mut cur): (Vec<Row>, Option<Seg>) = (Vec::new(), None);
+    for (t, text) in frames {
+        if let Some(seg) = cur.as_mut() {
+            if !text.is_empty() && similar(&text, seg.best()) {
+                seg.end = t + OCR_STEP;
+                *seg.seen.entry(text).or_default() += 1;
+                continue;
+            }
+        }
+        close(&mut rows, cur.take());
+        if !text.is_empty() {
+            cur = Some(Seg { start: t, end: t + OCR_STEP, seen: HashMap::from([(text, 1)]) });
+        }
+    }
+    close(&mut rows, cur);
+    rows
+}
+
+fn ocr_subs(video: &Path, eng: &mut Ocr) -> Res<Vec<Row>> {
+    println!("[1/4] Đọc sub cứng trên hình (OCR, {:.0} frame/giây)", 1.0 / OCR_STEP);
+    let fps = format!("{:.0}", 1.0 / OCR_STEP);
+    let frames = Frames::new(video, &[], &fps, None)?;
+    Ok(merge_frames(frames.enumerate().map(|(i, f)| (i as f64 * OCR_STEP, ocr_text(eng, &f)))))
+}
+
+// ---------- Dịch ----------
+
+struct Claude {
+    model: String,
+    system: String,
+    api_key: Option<String>,
+}
+
+fn claude_cli() -> Option<PathBuf> {
+    // Bộ cài Claude Code trên Windows đặt claude.exe ở ~/.local/bin nhưng không phải lúc nào cũng thêm vào PATH.
+    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .chain(home.map(|h| h.join(".local").join("bin")))
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
+}
+
+impl Claude {
+    /// Một request Claude trả JSON đúng schema.
+    fn ask(&self, user: &str, schema: &Value) -> Res<Value> {
+        match &self.api_key {
+            Some(key) => self.ask_api(key, user, schema),
+            None => self.ask_cli(user, schema),
+        }
+    }
+
+    /// Messages API, streaming (output dài, tránh timeout). System prompt (style guide) được cache.
+    fn ask_api(&self, key: &str, user: &str, schema: &Value) -> Res<Value> {
+        let body = json!({
+            "model": self.model,
+            "max_tokens": 32000,
+            "stream": true,
+            "fallbacks": "default",
+            "system": [{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": user}],
+            "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let mut last = String::new();
+        for attempt in 0..5 {
+            if attempt > 0 {
+                println!("  Claude API lỗi, thử lại ({attempt}/4): {last}");
+                std::thread::sleep(Duration::from_secs(2u64.pow(attempt)));
+            }
+            let sent = agent
+                .post("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", key)
+                .header("anthropic-version", "2026-10-21")
+                .header("anthropic-beta", "server-side-fallback-2026-07-01")
+                .send_json(&body);
+            let mut resp = match sent {
+                Ok(r) => r,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            let status = resp.status().as_u16();
+            if status != 200 {
+                last = format!("HTTP {status}: {}", resp.body_mut().read_to_string().unwrap_or_default());
+                if matches!(status, 408 | 409 | 429) || status >= 500 {
+                    continue;
+                }
+                return Err(last.into());
+            }
+            match read_sse(BufReader::new(resp.body_mut().with_config().limit(u64::MAX).reader())) {
+                Ok(text) => return Ok(serde_json::from_str(&text)?),
+                Err(Sse::Retry(e)) => last = e,
+                Err(Sse::Fatal(e)) => return Err(e.into()),
+            }
+        }
+        Err(format!("Claude API lỗi 5 lần liền: {last}").into())
+    }
+
+    /// Qua `claude -p` (Claude Code đã đăng nhập), không cần API key.
+    fn ask_cli(&self, user: &str, schema: &Value) -> Res<Value> {
+        // shortcut: mỗi lượt một process claude, không cache system prompt giữa các lượt; đủ cho video vài phút, video dài thì dùng API key.
+        let cli = claude_cli().ok_or("Không có ANTHROPIC_API_KEY và cũng không thấy Claude Code CLI.")?;
+        // cwd trống + chỉ nạp settings của project: không kéo CLAUDE.md, plugin, MCP của người dùng vào prompt.
+        let tmp = std::env::temp_dir().join(format!("china-sub-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp)?;
+        let sp = tmp.join("system.md");
+        std::fs::write(&sp, &self.system)?;
+        let mut last = String::new();
+        for attempt in 1..=3 {
+            let mut child = Command::new(&cli)
+                .args(["-p", "--output-format", "json", "--no-session-persistence", "--setting-sources", "project"])
+                .args(["--tools", "", "--model", &self.model, "--system-prompt-file"])
+                .arg(&sp)
+                .args(["--json-schema", &schema.to_string()])
+                .current_dir(&tmp)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            child.stdin.take().unwrap().write_all(user.as_bytes())?;
+            let out = child.wait_with_output()?;
+            let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+                json!({"is_error": true, "result": format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout))})
+            });
+            if parsed["is_error"] != json!(true) {
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Ok(match &parsed["structured_output"] {
+                    Value::Null => serde_json::from_str(parsed["result"].as_str().unwrap_or(""))?,
+                    v => v.clone(),
+                });
+            }
+            last = parsed["result"].as_str().unwrap_or("").chars().take(300).collect();
+            if last.contains("authenticate") || last.to_lowercase().contains("log") && last.to_lowercase().contains("in") {
+                return Err(format!("Claude Code chưa đăng nhập ({last}). Chạy `claude` rồi gõ /login, xong chạy lại.").into());
+            }
+            println!("  claude -p lỗi, thử lại ({attempt}/3): {last}");
+        }
+        Err(format!("claude -p lỗi 3 lần liền: {last}").into())
+    }
+}
+
+enum Sse {
+    Retry(String),
+    Fatal(String),
+}
+
+/// Ghép text từ stream SSE của Messages API.
+fn read_sse(reader: impl BufRead) -> Result<String, Sse> {
+    let (mut text, mut stop) = (String::new(), String::new());
+    for line in reader.lines() {
+        let line = line.map_err(|e| Sse::Retry(e.to_string()))?;
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let Ok(ev) = serde_json::from_str::<Value>(data) else { continue };
+        match ev["type"].as_str() {
+            // Model chính từ chối giữa chừng, model dự phòng viết lại từ đầu: bỏ phần dở.
+            Some("content_block_start") if ev["content_block"]["type"] == "fallback" => text.clear(),
+            Some("content_block_delta") if ev["delta"]["type"] == "text_delta" => text += ev["delta"]["text"].as_str().unwrap_or(""),
+            Some("message_delta") => {
+                if let Some(s) = ev["delta"]["stop_reason"].as_str() {
+                    stop = s.to_string();
+                    if s == "refusal" {
+                        return Err(Sse::Fatal(format!("Claude từ chối: {}", ev["delta"]["stop_details"])));
+                    }
+                }
+            }
+            Some("error") => {
+                let kind = ev["error"]["type"].as_str().unwrap_or("");
+                let msg = format!("{kind}: {}", ev["error"]["message"].as_str().unwrap_or(""));
+                return Err(if matches!(kind, "overloaded_error" | "api_error" | "rate_limit_error") { Sse::Retry(msg) } else { Sse::Fatal(msg) });
+            }
+            _ => {}
+        }
+    }
+    match stop.as_str() {
+        "end_turn" => Ok(text),
+        "max_tokens" => Err(Sse::Fatal("Hết max_tokens, giảm CHUNK.".into())),
+        other => Err(Sse::Retry(format!("stream dừng sớm (stop_reason={other:?})"))),
+    }
+}
+
+fn system_prompt(source: &str) -> String {
+    let note = match source {
+        "ocr" => "Lời gốc là sub cứng in trên video, đọc bằng OCR: chữ thường đúng như tác giả viết, đôi khi sai chữ có nét gần giống hoặc dính chữ trên hình; không biết ai nói.",
+        _ => "Lời gốc là kết quả nhận dạng giọng nói tự động (ASR): hay sai chữ đồng âm, không biết ai nói.",
+    };
+    format!("Bạn là người dịch phụ đề video tiếng Trung sang tiếng Việt. Làm đúng theo hướng dẫn dưới đây.\n\n{STYLE_GUIDE}\n\n{note} Mỗi dòng có id, thời gian (giây) và chữ Hán.")
+}
+
+fn md_schema() -> Value {
+    json!({"type": "object", "properties": {"md": {"type": "string"}}, "required": ["md"], "additionalProperties": false})
+}
+
+fn items_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"id": {"type": "integer"}, "vi": {"type": "string"}, "note": {"type": "string"}},
+            "required": ["id", "vi", "note"],
+            "additionalProperties": false,
+        }}},
+        "required": ["items"],
+        "additionalProperties": false,
+    })
+}
+
+#[derive(Deserialize)]
+struct Item {
+    id: u32,
+    vi: String,
+    note: String,
+}
+
+fn items(v: Value) -> Res<Vec<Item>> {
+    Ok(serde_json::from_value(v["items"].clone())?)
+}
+
+fn lines_text(rows: &[Row], field: fn(&Row) -> &str) -> String {
+    if rows.is_empty() {
+        return "(không có)".into();
+    }
+    rows.iter().map(|r| format!("{}\t{:.1}-{:.1}s\t{}", r.id, r.start, r.end, field(r))).collect::<Vec<_>>().join("\n")
+}
+
+fn make_glossary(claude: &Claude, rows: &[Row]) -> Res<String> {
+    println!("[2/4] Đọc toàn bộ lời gốc, chốt keyword, nhân vật, xưng hô, glossary");
+    let out = claude.ask(
+        &format!(
+            "Đây là TOÀN BỘ lời gốc của video. Chưa dịch. Làm mục 2a–2c của hướng dẫn:\n\
+             viết glossary.md (markdown, tiếng Việt) gồm: tệp keyword và hệ quả văn phong; danh sách nhân vật (tên Hán Việt, giới tính, vai); \
+             bảng xưng hô theo từng cặp nhân vật; bảng thuật ngữ, tên riêng; các chỗ nghi lời gốc bị nhận sai.\n\n{}",
+            lines_text(rows, |r| &r.zh)
+        ),
+        &md_schema(),
+    )?;
+    Ok(out["md"].as_str().unwrap_or("").to_string())
+}
+
+fn translate(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
+    println!("[3/4] Dịch {} dòng bằng {} ({})", rows.len(), claude.model, if claude.api_key.is_some() { "api" } else { "cli" });
+    let schema = items_schema();
+    let total = rows.len();
+    let mut done: HashMap<u32, Item> = HashMap::new();
+    for i in (0..total).step_by(CHUNK) {
+        let end = (i + CHUNK).min(total);
+        let mut prev = rows[i.saturating_sub(CONTEXT)..i].to_vec();
+        for r in &mut prev {
+            r.vi = done.get(&r.id).map(|it| it.vi.clone()).unwrap_or_default();
+        }
+        let next = &rows[end..(end + CONTEXT).min(total)];
+        for _ in 0..3 {
+            let todo: Vec<Row> = rows[i..end].iter().filter(|r| !done.contains_key(&r.id)).cloned().collect();
+            if todo.is_empty() {
+                break;
+            }
+            let user = format!(
+                "## glossary.md (bắt buộc theo)\n{glossary}\n\n\
+                 ## Ngữ cảnh: các dòng trước (đã dịch, không dịch lại)\n{}\n\n\
+                 ## Ngữ cảnh: các dòng sau (chưa dịch, chỉ để hiểu)\n{}\n\n\
+                 ## Cần dịch: trả đúng một item cho mỗi id dưới đây, giữ nguyên id\n{}\n\n\
+                 `note`: để trống nếu không có gì; ghi ngắn gọn khi nghi nguồn sai, có chơi chữ, hay để trống bản dịch vì nguồn hỏng.",
+                lines_text(&prev, |r| &r.vi),
+                lines_text(next, |r| &r.zh),
+                lines_text(&todo, |r| &r.zh)
+            );
+            for it in items(claude.ask(&user, &schema)?)? {
+                if todo.iter().any(|r| r.id == it.id) {
+                    done.insert(it.id, it);
+                }
+            }
+        }
+        println!("  {end}/{total}");
+    }
+    for r in rows {
+        match done.remove(&r.id) {
+            Some(it) => (r.vi, r.note) = (it.vi.trim().to_string(), it.note.trim().to_string()),
+            None => r.note = "CRITICAL: thiếu bản dịch".into(),
+        }
+    }
+    Ok(())
+}
+
+fn review(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
+    println!("[4/4] Soát đối kháng (G11) và sửa");
+    let schema = items_schema();
+    let mut fixes = 0;
+    for chunk in rows.chunks_mut(CHUNK) {
+        let table: Vec<String> = chunk.iter().map(|r| format!("{}\t{}\t{}", r.id, r.zh, r.vi)).collect();
+        let user = format!(
+            "Bạn là người soát độc lập (G11). Chủ động tìm lỗi theo mục 5 của hướng dẫn: sai nghĩa, mất ý, bịa ý, sai xưng hô, \
+             tên riêng lệch glossary, mùi convert, còn chữ Hán, dòng quá dài.\n\
+             Chỉ trả các dòng CẦN SỬA (vi là bản đã sửa, note ghi mức lỗi và lý do ngắn). Không có lỗi thì trả items rỗng.\n\n\
+             ## glossary.md\n{glossary}\n\n## id\tzh\tvi\n{}",
+            table.join("\n")
+        );
+        for it in items(claude.ask(&user, &schema)?)? {
+            if let Some(r) = chunk.iter_mut().find(|r| r.id == it.id) {
+                if !it.vi.trim().is_empty() && it.vi != r.vi {
+                    r.vi = it.vi;
+                    r.note = [r.note.as_str(), &format!("soát: {}", it.note)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ");
+                    fixes += 1;
+                }
+            }
+        }
+    }
+    println!("  sửa {fixes} dòng");
+    Ok(())
+}
+
+// ---------- QA + CSV ----------
+
+/// Kiểm tự động theo STYLE_GUIDE mục 4–5. Trả số lỗi CRITICAL/HIGH.
+fn qa(rows: &mut [Row]) -> usize {
+    let mut bad = 0;
+    for i in 0..rows.len() {
+        // Sub hiện tới khi dòng sau xuất hiện (tối đa 7 s), không chỉ trong khoảng nghe thấy tiếng.
+        let next = rows.get(i + 1).map_or(rows[i].end + 2.0, |n| n.start);
+        let r = &mut rows[i];
+        let mut issues = Vec::new();
+        if r.vi.trim().is_empty() && !r.note.contains("nguon_hong") {
+            issues.push("CRITICAL: bản dịch rỗng".to_string());
+        }
+        if has_han(&r.vi) {
+            issues.push("HIGH: còn chữ Hán".to_string());
+        }
+        let dur = (next.max(r.end) - r.start).clamp(0.1, 7.0);
+        let cps = r.vi.chars().count() as f64 / dur;
+        if cps > MAX_CPS {
+            issues.push(format!("MEDIUM: {cps:.0} ký tự/giây"));
+        }
+        bad += issues.iter().filter(|s| s.starts_with("CRITICAL") || s.starts_with("HIGH")).count();
+        if !issues.is_empty() {
+            if !r.note.is_empty() {
+                issues.insert(0, std::mem::take(&mut r.note));
+            }
+            r.note = issues.join("; ");
+        }
+    }
+    bad
+}
+
+fn csv_text(rows: &[Row]) -> String {
+    fn field(s: &str) -> String {
+        if s.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_string()
+        }
+    }
+    // BOM để Excel đọc đúng chữ Hán và dấu tiếng Việt.
+    let mut out = String::from("\u{feff}id,start,end,zh,vi,note\r\n");
+    for r in rows {
+        out += &format!("{},{},{},{},{},{}\r\n", r.id, fmt_ts(r.start), fmt_ts(r.end), field(&r.zh), field(&r.vi), field(&r.note));
+    }
+    out
+}
+
+// ---------- main ----------
+
+fn run(video: &Path) -> Res<()> {
+    if !video.is_file() {
+        return Err("không thấy file".into());
+    }
+    let api_key = std::env::var("ANTHROPIC_API_KEY").ok().filter(|k| !k.is_empty());
+    if api_key.is_none() && claude_cli().is_none() {
+        return Err("Không có ANTHROPIC_API_KEY và cũng không thấy Claude Code CLI. Đặt key hoặc cài Claude Code rồi chạy lại.".into());
+    }
+    let t0 = Instant::now();
+    let cache_of = |s: &str| video.with_extension(format!("zh.{s}.json"));
+
+    let mut source = std::env::var("CHINA_SUB_SOURCE").unwrap_or_else(|_| "auto".into());
+    let mut eng = None;
+    if source == "auto" {
+        source = if let Some(s) = ["ocr", "asr"].into_iter().find(|s| cache_of(s).exists()) {
+            s.into()
+        } else {
+            println!("[0/4] Kiểm tra video có sub cứng tiếng Trung không");
+            let hard = has_hardsub(video, eng.insert(ocr_engine()?))?;
+            println!("  -> {}", if hard { "có sub cứng, dùng OCR" } else { "không có sub cứng, nghe giọng nói" });
+            if hard { "ocr" } else { "asr" }.into()
+        };
+    }
+
+    // Cache lời gốc: dịch lỗi thì chạy lại không phải nhận dạng lại.
+    let cache = cache_of(&source);
+    let mut rows: Vec<Row> = if cache.exists() {
+        let rows: Vec<Row> = serde_json::from_slice(&std::fs::read(&cache)?)?;
+        println!("[1/4] Dùng lời gốc đã có: {} ({} dòng)", cache.file_name().unwrap().to_string_lossy(), rows.len());
+        rows
+    } else {
+        let rows = match source.as_str() {
+            "ocr" => ocr_subs(video, match eng.as_mut() {
+                Some(e) => e,
+                None => eng.insert(ocr_engine()?),
+            })?,
+            _ => transcribe(video)?,
+        };
+        std::fs::write(&cache, serde_json::to_string_pretty(&rows)?)?;
+        rows
+    };
+    drop(eng);
+    if rows.is_empty() {
+        return Err("Không đọc được lời thoại nào.".into());
+    }
+
+    let claude = Claude {
+        model: std::env::var("CHINA_SUB_MODEL").unwrap_or_else(|_| "claude-opus-5-5".into()),
+        system: system_prompt(&source),
+        api_key,
+    };
+    let glossary = make_glossary(&claude, &rows)?;
+    translate(&claude, &mut rows, &glossary)?;
+    review(&claude, &mut rows, &glossary)?;
+    let bad = qa(&mut rows);
+    let out = video.with_extension("csv");
+    std::fs::write(&out, csv_text(&rows))?;
+    println!("\nXong trong {:.0}s: {}", t0.elapsed().as_secs_f64(), out.display());
+    println!("QA: {}", if bad == 0 { "không có lỗi CRITICAL/HIGH.".to_string() } else { format!("{bad} lỗi CRITICAL/HIGH, xem cột note.") });
+    Ok(())
+}
+
+/// `china-sub --setup`: tải sẵn mọi model và kiểm các thứ cần có, để lần dịch đầu không phải chờ. install.ps1 gọi lệnh này.
+fn setup() -> Res<()> {
+    println!("Tải model OCR và model nhận dạng giọng nói (khoảng 600 MB, chỉ lần đầu)");
+    ocr_engine()?;
+    whisper_models()?;
+    let ffmpeg_ok = Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    println!("ffmpeg: {}", if ffmpeg_ok { "có" } else { "THIẾU. Cài bằng lệnh: winget install Gyan.FFmpeg" });
+    let has_key = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.is_empty());
+    println!(
+        "Claude: {}",
+        match (has_key, claude_cli()) {
+            (true, _) => "dùng ANTHROPIC_API_KEY".to_string(),
+            (false, Some(p)) => format!("dùng Claude Code CLI ({}); nhớ đăng nhập bằng /login", p.display()),
+            (false, None) => "THIẾU. Đặt biến ANTHROPIC_API_KEY, hoặc cài Claude Code rồi đăng nhập".to_string(),
+        }
+    );
+    if ffmpeg_ok { Ok(()) } else { Err("thiếu ffmpeg".into()) }
+}
+
+/// Chạy bằng cách kéo thả/double-click thì cửa sổ console là của riêng process này và sẽ đóng ngay khi xong.
+#[cfg(windows)]
+fn own_console() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+    }
+    let mut list = [0u32; 2];
+    unsafe { GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 }
+}
+
+#[cfg(not(windows))]
+fn own_console() -> bool {
+    false
+}
+
+fn main() {
+    let videos: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut failed = false;
+    if videos.is_empty() {
+        println!("Cách dùng: kéo video thả vào china-sub.exe, hoặc: china-sub \"video.mp4\"");
+        failed = true;
+    }
+    if videos.first().is_some_and(|v| v.as_os_str() == "--setup") {
+        if let Err(e) = setup() {
+            eprintln!("LỖI: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    for v in &videos {
+        if let Err(e) = run(v) {
+            eprintln!("LỖI ({}): {e}", v.display());
+            failed = true;
+        }
+    }
+    if own_console() {
+        println!("\nBấm Enter để đóng.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    std::process::exit(failed as i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: u32, start: f64, end: f64, vi: &str) -> Row {
+        Row { id, start, end, zh: "你好".into(), vi: vi.into(), note: String::new() }
+    }
+
+    #[test]
+    fn timestamp() {
+        assert_eq!(fmt_ts(3723.4567), "01:02:03.457");
+    }
+
+    #[test]
+    fn csv_quotes_and_bom() {
+        let mut r = row(1, 1.24, 3.1, "Anh nói \"đi\", rồi đi");
+        r.note = "a\nb".into();
+        assert_eq!(csv_text(&[r]), "\u{feff}id,start,end,zh,vi,note\r\n1,00:00:01.240,00:00:03.100,你好,\"Anh nói \"\"đi\"\", rồi đi\",\"a\nb\"\r\n");
+    }
+
+    #[test]
+    fn qa_flags() {
+        let mut rows = vec![row(1, 0.0, 1.0, ""), row(2, 1.0, 2.0, "còn 字"), row(3, 2.0, 2.5, &"x".repeat(100)), row(4, 3.0, 4.0, "ổn")];
+        assert_eq!(qa(&mut rows), 2);
+        assert!(rows[0].note.starts_with("CRITICAL"));
+        assert!(rows[1].note.starts_with("HIGH"));
+        assert_eq!(rows[2].note, "MEDIUM: 100 ký tự/giây");
+        assert_eq!(rows[3].note, "");
+    }
+
+    #[test]
+    fn merge_ocr_frames() {
+        let f = |t: f64, s: &str| (t, s.to_string());
+        let rows = merge_frames(
+            vec![
+                f(0.0, "你好世界朋友"), f(0.25, "你好世界朋友"), f(0.5, "你好世界朋反"), // sai một chữ ở một frame: vẫn là một câu
+                f(0.75, ""),                                                              // hụt một frame
+                f(1.0, "你好世界朋友"), f(1.25, "你好世界朋友"),
+                f(1.5, "闪"),                                                             // nháy một frame: bỏ
+                f(1.75, ""), f(2.0, ""), f(2.25, ""),
+                f(2.5, "完全不同的一句话"), f(2.75, "完全不同的一句话"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].zh.as_str(), rows[0].start, rows[0].end), ("你好世界朋友", 0.0, 1.5));
+        assert_eq!((rows[1].id, rows[1].zh.as_str(), rows[1].start, rows[1].end), (2, "完全不同的一句话", 2.5, 3.0));
+    }
+
+    #[test]
+    fn sse_text_and_stop() {
+        let ok = "event: x\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"a\\\":\"}}\n\n\
+                  data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"1}\"}}\n\
+                  data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n";
+        assert_eq!(read_sse(ok.as_bytes()).ok().unwrap(), "{\"a\":1}");
+        assert!(matches!(read_sse("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n".as_bytes()), Err(Sse::Fatal(_))));
+        assert!(matches!(read_sse("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"x\"}}\n".as_bytes()), Err(Sse::Retry(_))));
+        assert!(matches!(read_sse("".as_bytes()), Err(Sse::Retry(_))));
+    }
+}
