@@ -19,12 +19,15 @@ enum Msg {
 #[serde(default)]
 struct Settings {
     source: String,
-    model: String,
+    api: bool,           // false: dùng trực tiếp app AI đã đăng nhập; true: dùng API
+    direct: String,      // claude | codex
+    model: String,       // model Claude
+    codex_model: String, // rỗng: model mặc định của Codex
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { source: "auto".into(), model: MODELS[0].0.into() }
+        Self { source: "auto".into(), api: false, direct: "claude".into(), model: MODELS[0].0.into(), codex_model: String::new() }
     }
 }
 
@@ -39,6 +42,7 @@ struct App {
     output: Option<PathBuf>,
     ffmpeg_ok: bool,
     cli: Option<PathBuf>,
+    codex: Option<PathBuf>,
 }
 
 /// Tiến độ theo bước "[n/4]" ở đầu dòng log.
@@ -60,15 +64,19 @@ impl App {
             output: None,
             ffmpeg_ok: crate::ffmpeg_ok(),
             cli: crate::claude_cli(),
+            codex: crate::codex_cli(),
         }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let video = PathBuf::from(self.video.trim().trim_matches('"'));
+        let st = &self.settings;
+        let codex = !st.api && st.direct == "codex";
         let cfg = Config {
-            source: self.settings.source.clone(),
-            model: self.settings.model.trim().to_string(),
+            source: st.source.clone(),
+            engine: if st.api { "api".into() } else { st.direct.clone() },
+            model: if codex { &st.codex_model } else { &st.model }.trim().to_string(),
             api_key: Some(self.api_key.trim().to_string()).filter(|k| !k.is_empty()),
         };
         CANCEL.store(false, Ordering::Relaxed);
@@ -126,15 +134,35 @@ impl App {
             ui.add_space(14.0);
 
             ui.strong("Model dịch");
-            for (value, label) in MODELS {
-                ui.radio_value(&mut self.settings.model, value.to_string(), label);
+            let st = &mut self.settings;
+            let claude_model = |ui: &mut egui::Ui, model: &mut String| {
+                for (value, label) in MODELS {
+                    ui.radio_value(model, value.to_string(), label);
+                }
+                ui.add(egui::TextEdit::singleline(model).hint_text("id model khác").desired_width(f32::INFINITY));
+            };
+            ui.radio_value(&mut st.api, false, "Dùng trực tiếp Claude / ChatGPT");
+            if !st.api {
+                ui.indent("direct", |ui| {
+                    ui.small("Qua app đã đăng nhập trên máy, tính vào gói thuê bao.");
+                    ui.radio_value(&mut st.direct, "claude".to_string(), "Claude (Claude Code)");
+                    if st.direct == "claude" {
+                        ui.indent("claude_model", |ui| claude_model(ui, &mut st.model));
+                    }
+                    ui.radio_value(&mut st.direct, "codex".to_string(), "ChatGPT (Codex CLI)");
+                    if st.direct == "codex" {
+                        ui.indent("codex_model", |ui| ui.add(egui::TextEdit::singleline(&mut st.codex_model).hint_text("model mặc định của Codex").desired_width(f32::INFINITY)));
+                    }
+                });
             }
-            ui.add(egui::TextEdit::singleline(&mut self.settings.model).hint_text("id model khác").desired_width(f32::INFINITY));
-            ui.add_space(14.0);
-
-            ui.strong("Claude API key");
-            ui.add(egui::TextEdit::singleline(&mut self.api_key).password(true).hint_text("sk-ant-...").desired_width(f32::INFINITY));
-            ui.small("Không lưu ra đĩa. Để trống thì dịch qua Claude Code đã đăng nhập.");
+            ui.radio_value(&mut st.api, true, "Dùng API (Claude)");
+            if st.api {
+                ui.indent("api", |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.api_key).password(true).hint_text("API key: sk-ant-...").desired_width(f32::INFINITY));
+                    ui.small("Key không lưu ra đĩa.");
+                    claude_model(ui, &mut st.model);
+                });
+            }
         });
         ui.add_space(14.0);
 
@@ -143,13 +171,16 @@ impl App {
             ui.colored_label(if ok { ui.visuals().text_color() } else { ui.visuals().error_fg_color }, format!("{} {text}", if ok { "✔" } else { "✖" }));
         };
         line(ui, self.ffmpeg_ok, if self.ffmpeg_ok { "ffmpeg: có" } else { "ffmpeg: thiếu (winget install Gyan.FFmpeg)" });
-        let has_key = !self.api_key.trim().is_empty();
-        let claude = match (has_key, &self.cli) {
-            (true, _) => "Claude: dùng API key",
-            (false, Some(_)) => "Claude: dùng Claude Code CLI",
-            (false, None) => "Claude: thiếu key và chưa cài Claude Code",
+        let st = &self.settings;
+        let (ok, text) = match (st.api, st.direct.as_str()) {
+            (true, _) if self.api_key.trim().is_empty() => (false, "Claude API: chưa nhập key"),
+            (true, _) => (true, "Claude API: đã có key"),
+            (false, "codex") if self.codex.is_some() => (true, "Codex CLI: có (đăng nhập bằng codex login)"),
+            (false, "codex") => (false, "Codex CLI: thiếu (npm i -g @openai/codex)"),
+            (false, _) if self.cli.is_some() => (true, "Claude Code: có"),
+            (false, _) => (false, "Claude Code: chưa cài"),
         };
-        line(ui, has_key || self.cli.is_some(), claude);
+        line(ui, ok, text);
     }
 
     fn main_panel(&mut self, ui: &mut egui::Ui) {
@@ -243,7 +274,7 @@ impl eframe::App for App {
 
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 520.0]).with_min_inner_size([640.0, 420.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 580.0]).with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native("china-sub", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))

@@ -5,8 +5,10 @@
 //!     china-sub --setup            tải sẵn mọi model, kiểm ffmpeg và Claude
 //!
 //! Cần `ffmpeg` trong PATH hoặc nằm cạnh exe. Biến môi trường (tuỳ chọn):
-//!     ANTHROPIC_API_KEY   key Claude API. Không có thì dịch qua Claude Code CLI (`claude -p`, tính vào gói subscription)
-//!     CHINA_SUB_MODEL     model dịch, mặc định claude-opus-5-5
+//!     CHINA_SUB_ENGINE    claude | codex: dùng trực tiếp CLI đã đăng nhập (tính vào gói subscription); api: Claude API.
+//!                         Mặc định: api nếu có ANTHROPIC_API_KEY, không thì claude
+//!     ANTHROPIC_API_KEY   key Claude API
+//!     CHINA_SUB_MODEL     model dịch, mặc định claude-opus-5-5 (codex: model mặc định của Codex)
 //!     CHINA_SUB_SOURCE    auto | ocr | asr, mặc định auto: video có sub cứng tiếng Trung thì OCR, không thì nghe giọng nói
 
 use serde::{Deserialize, Serialize};
@@ -61,16 +63,21 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 pub struct Config {
     pub source: String,          // auto | ocr | asr
-    pub model: String,           // model dịch
-    pub api_key: Option<String>, // None: dịch qua Claude Code CLI
+    pub engine: String,          // claude | codex: dùng trực tiếp CLI đã đăng nhập; api: Claude API
+    pub model: String,           // model dịch; rỗng thì CLI tự chọn
+    pub api_key: Option<String>, // chỉ dùng khi engine = api
 }
 
 impl Config {
     fn from_env() -> Self {
+        let api_key = std::env::var("ANTHROPIC_API_KEY").ok().filter(|k| !k.is_empty());
+        let engine = std::env::var("CHINA_SUB_ENGINE").unwrap_or_else(|_| if api_key.is_some() { "api" } else { "claude" }.into());
+        let default_model = if engine == "codex" { "" } else { "claude-opus-5-5" };
         Self {
             source: std::env::var("CHINA_SUB_SOURCE").unwrap_or_else(|_| "auto".into()),
-            model: std::env::var("CHINA_SUB_MODEL").unwrap_or_else(|_| "claude-opus-5-5".into()),
-            api_key: std::env::var("ANTHROPIC_API_KEY").ok().filter(|k| !k.is_empty()),
+            model: std::env::var("CHINA_SUB_MODEL").unwrap_or_else(|_| default_model.into()),
+            engine,
+            api_key,
         }
     }
 }
@@ -391,30 +398,63 @@ fn ocr_subs(video: &Path, eng: &mut Ocr) -> Res<Vec<Row>> {
 // ---------- Dịch ----------
 
 struct Claude {
+    engine: String,
     model: String,
     system: String,
     api_key: Option<String>,
 }
 
+fn find_exe(names: &[&str], extra_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).chain(extra_dir).collect();
+    dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+}
+
+/// Codex CLI của OpenAI (đăng nhập bằng tài khoản ChatGPT). npm cài ra codex.cmd, bộ cài khác ra codex.exe.
+pub fn codex_cli() -> Option<PathBuf> {
+    find_exe(if cfg!(windows) { &["codex.exe", "codex.cmd"] } else { &["codex"] }, None)
+}
+
+/// Ghi prompt vào stdin, chờ process xong (bấm Cancel thì kill). Trả (thành công, stdout, stderr).
+fn finish(mut child: std::process::Child, input: &str) -> Res<(bool, Vec<u8>, Vec<u8>)> {
+    // Đọc stdout/stderr ở luồng riêng để vừa chờ vừa kiểm nút Cancel mà không nghẽn pipe.
+    let drain = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let (t_out, t_err) = (drain(Box::new(child.stdout.take().unwrap())), drain(Box::new(child.stderr.take().unwrap())));
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes()); // process chết sớm thì lỗi nằm ở stderr
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if CANCEL.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Đã huỷ.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    Ok((status.success(), t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default()))
+}
+
 pub fn claude_cli() -> Option<PathBuf> {
     // Bộ cài Claude Code trên Windows đặt claude.exe ở ~/.local/bin nhưng không phải lúc nào cũng thêm vào PATH.
-    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-    std::env::var_os("PATH")
-        .iter()
-        .flat_map(std::env::split_paths)
-        .chain(home.map(|h| h.join(".local").join("bin")))
-        .map(|d| d.join(exe))
-        .find(|p| p.is_file())
+    find_exe(&[if cfg!(windows) { "claude.exe" } else { "claude" }], home.map(|h| h.join(".local").join("bin")))
 }
 
 impl Claude {
     /// Một request Claude trả JSON đúng schema.
     fn ask(&self, user: &str, schema: &Value) -> Res<Value> {
         check_cancel()?;
-        match &self.api_key {
-            Some(key) => self.ask_api(key, user, schema),
-            None => self.ask_cli(user, schema),
+        match (self.engine.as_str(), &self.api_key) {
+            ("api", Some(key)) => self.ask_api(key, user, schema),
+            ("api", None) => Err("Chưa có API key.".into()),
+            ("codex", _) => self.ask_codex(user, schema),
+            _ => self.ask_cli(user, schema),
         }
     }
 
@@ -466,10 +506,45 @@ impl Claude {
         Err(format!("Claude API lỗi 5 lần liền: {last}").into())
     }
 
+    /// Qua `codex exec` (Codex CLI đã đăng nhập bằng tài khoản ChatGPT), không cần API key.
+    fn ask_codex(&self, user: &str, schema: &Value) -> Res<Value> {
+        let cli = codex_cli().ok_or("Không thấy Codex CLI. Cài bằng `npm i -g @openai/codex` rồi chạy `codex login`.")?;
+        // cwd trống + sandbox chỉ đọc: Codex là agent lập trình, ở đây chỉ cần nó trả lời.
+        let tmp = std::env::temp_dir().join(format!("china-sub-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp)?;
+        let (schema_file, out_file) = (tmp.join("schema.json"), tmp.join("out.json"));
+        std::fs::write(&schema_file, schema.to_string())?;
+        // codex exec không có cờ system prompt nên ghép luôn vào đầu prompt.
+        let prompt = format!("{}\n\n---\n\n{user}", self.system);
+        let mut last = String::new();
+        for attempt in 1..=3 {
+            let _ = std::fs::remove_file(&out_file);
+            let mut cmd = command(&cli);
+            cmd.args(["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--output-schema"]).arg(&schema_file).arg("-o").arg(&out_file);
+            if !self.model.is_empty() {
+                cmd.args(["-m", &self.model]);
+            }
+            let child = cmd.arg("-").current_dir(&tmp).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+            let (ok, _, stderr) = finish(child, &prompt).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&tmp);
+            })?;
+            let answer = std::fs::read_to_string(&out_file).ok().and_then(|t| serde_json::from_str(&t).ok());
+            if let (true, Some(v)) = (ok, answer) {
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Ok(v);
+            }
+            let err = String::from_utf8_lossy(&stderr);
+            last = err.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" | ").chars().take(300).collect();
+            log!("  codex exec lỗi, thử lại ({attempt}/3): {last}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        Err(format!("codex exec lỗi 3 lần liền: {last}. Nếu chưa đăng nhập, chạy `codex login`.").into())
+    }
+
     /// Qua `claude -p` (Claude Code đã đăng nhập), không cần API key.
     fn ask_cli(&self, user: &str, schema: &Value) -> Res<Value> {
         // shortcut: mỗi lượt một process claude, không cache system prompt giữa các lượt; đủ cho video vài phút, video dài thì dùng API key.
-        let cli = claude_cli().ok_or("Không có ANTHROPIC_API_KEY và cũng không thấy Claude Code CLI.")?;
+        let cli = claude_cli().ok_or("Không thấy Claude Code CLI.")?;
         // cwd trống + chỉ nạp settings của project: không kéo CLAUDE.md, plugin, MCP của người dùng vào prompt.
         let tmp = std::env::temp_dir().join(format!("china-sub-{}", std::process::id()));
         std::fs::create_dir_all(&tmp)?;
@@ -477,7 +552,7 @@ impl Claude {
         std::fs::write(&sp, &self.system)?;
         let mut last = String::new();
         for attempt in 1..=3 {
-            let mut child = command(&cli)
+            let child = command(&cli)
                 .args(["-p", "--output-format", "json", "--no-session-persistence", "--setting-sources", "project"])
                 .args(["--tools", "", "--model", &self.model, "--system-prompt-file"])
                 .arg(&sp)
@@ -487,26 +562,9 @@ impl Claude {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()?;
-            child.stdin.take().unwrap().write_all(user.as_bytes())?;
-            // Đọc stdout/stderr ở luồng riêng để vừa chờ vừa kiểm nút Cancel mà không nghẽn pipe.
-            let drain = |mut r: Box<dyn Read + Send>| {
-                std::thread::spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = r.read_to_end(&mut buf);
-                    buf
-                })
-            };
-            let (t_out, t_err) = (drain(Box::new(child.stdout.take().unwrap())), drain(Box::new(child.stderr.take().unwrap())));
-            while child.try_wait()?.is_none() {
-                if CANCEL.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    return Err("Đã huỷ.".into());
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            let (stdout, stderr) = (t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
+            let (_, stdout, stderr) = finish(child, user).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&tmp);
+            })?;
             let parsed: Value = serde_json::from_slice(&stdout).unwrap_or_else(|_| {
                 json!({"is_error": true, "result": format!("{}{}", String::from_utf8_lossy(&stderr), String::from_utf8_lossy(&stdout))})
             });
@@ -628,7 +686,7 @@ fn make_glossary(claude: &Claude, rows: &[Row]) -> Res<String> {
 }
 
 fn translate(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
-    log!("[3/4] Dịch {} dòng bằng {} ({})", rows.len(), claude.model, if claude.api_key.is_some() { "api" } else { "cli" });
+    log!("[3/4] Dịch {} dòng bằng {} ({})", rows.len(), if claude.model.is_empty() { "model mặc định" } else { &claude.model }, claude.engine);
     let schema = items_schema();
     let total = rows.len();
     let mut done: HashMap<u32, Item> = HashMap::new();
@@ -752,9 +810,13 @@ pub fn run(video: &Path, cfg: &Config) -> Res<PathBuf> {
     if !video.is_file() {
         return Err("không thấy file".into());
     }
-    let api_key = cfg.api_key.clone();
-    if api_key.is_none() && claude_cli().is_none() {
-        return Err("Không có ANTHROPIC_API_KEY và cũng không thấy Claude Code CLI. Đặt key hoặc cài Claude Code rồi chạy lại.".into());
+    match cfg.engine.as_str() {
+        "api" if cfg.api_key.is_none() => return Err("Chưa có API key (ANTHROPIC_API_KEY). Nhập key, hoặc chuyển sang dùng trực tiếp Claude/ChatGPT.".into()),
+        "api" => {}
+        "codex" if codex_cli().is_none() => return Err("Không thấy Codex CLI. Cài bằng `npm i -g @openai/codex` rồi chạy `codex login`.".into()),
+        "codex" => {}
+        _ if claude_cli().is_none() => return Err("Không thấy Claude Code CLI. Cài Claude Code rồi đăng nhập bằng /login.".into()),
+        _ => {}
     }
     let t0 = Instant::now();
     let cache_of = |s: &str| video.with_extension(format!("zh.{s}.json"));
@@ -795,9 +857,10 @@ pub fn run(video: &Path, cfg: &Config) -> Res<PathBuf> {
     }
 
     let claude = Claude {
+        engine: cfg.engine.clone(),
         model: cfg.model.clone(),
         system: system_prompt(&source),
-        api_key,
+        api_key: cfg.api_key.clone(),
     };
     let glossary = make_glossary(&claude, &rows)?;
     translate(&claude, &mut rows, &glossary)?;
@@ -817,6 +880,7 @@ fn setup() -> Res<()> {
     whisper_models()?;
     let ffmpeg_ok = ffmpeg_ok();
     log!("ffmpeg: {}", if ffmpeg_ok { "có" } else { "THIẾU. Cài bằng lệnh: winget install Gyan.FFmpeg" });
+    log!("ChatGPT (Codex CLI, tuỳ chọn): {}", if codex_cli().is_some() { "có" } else { "không có" });
     let has_key = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.is_empty());
     log!(
         "Claude: {}",

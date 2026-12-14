@@ -36,7 +36,7 @@ setx ANTHROPIC_API_KEY "sk-ant-..."
 
 Sau đó **đóng cửa sổ PowerShell**. Key chỉ có hiệu lực với các cửa sổ mở sau lúc này.
 
-Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 và 3: tool sẽ dịch qua Claude Code.
+Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 và 3: tool sẽ dịch qua Claude Code. Máy có Codex CLI đăng nhập bằng tài khoản ChatGPT cũng dùng được: trong cột **App Config**, mục **Model dịch**, chọn **ChatGPT (Codex CLI)**. Còn nếu dùng key thì chọn **Dùng API (Claude)**.
 
 ---
 
@@ -67,7 +67,8 @@ Dòng chữ đỏ dưới nút Translate là thông báo lỗi. Chụp màn hìn
 |---|---|
 | Không thấy `china-sub` trong Start Menu | Chạy lại lệnh cài ở Phần 1. |
 | `Không chạy được ffmpeg` | Chạy `winget install Gyan.FFmpeg` trong PowerShell, mở cửa sổ mới rồi thử lại. |
-| `Không có ANTHROPIC_API_KEY` | Làm lại bước 2 và 3 ở Phần 1, rồi mở cửa sổ PowerShell mới. |
+| `Chưa có API key` | Nhập key vào ô API key trong App Config, hoặc chọn **Dùng trực tiếp Claude / ChatGPT**. |
+| `Không thấy Claude Code CLI` / `Không thấy Codex CLI` | Cài app tương ứng và đăng nhập, hoặc chọn cách dịch khác trong App Config. |
 | Lỗi có chữ `401` hoặc `authentication` | Key sai hoặc đã bị xoá. Tạo key mới rồi chạy lại lệnh `setx` ở bước 3. |
 | Lỗi có chữ `credit` hoặc `billing` | Tài khoản Claude hết tiền. Nạp thêm ở mục Billing. |
 | `Không đọc được lời thoại nào` | Video không có tiếng nói tiếng Trung và cũng không có chữ Trung trên hình. |

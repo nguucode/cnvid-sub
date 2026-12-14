@@ -26,8 +26,10 @@ Cách khác: tải `china-sub.exe` ở trang [Releases](https://github.com/nguuc
 
 Để dịch, tool cần một trong hai:
 
-- biến môi trường `ANTHROPIC_API_KEY` (key Claude API), hoặc
-- Claude Code đã cài và đăng nhập. Khi đó tool dịch qua `claude -p`, tính vào gói subscription.
+- **Dùng trực tiếp** app AI đã cài và đăng nhập trên máy, tính vào gói thuê bao: Claude Code (`claude -p`) hoặc Codex CLI của OpenAI đăng nhập bằng tài khoản ChatGPT (`codex exec`, cài bằng `npm i -g @openai/codex` rồi `codex login`). Hoặc
+- **Dùng API**: key Claude API (biến `ANTHROPIC_API_KEY`, hoặc nhập trong App Config).
+
+Gemini không có trong mục dùng trực tiếp: từ 18/06/2026 Google chuyển tài khoản miễn phí và Google AI Pro/Ultra khỏi Gemini CLI, và Gemini CLI không có cờ ép output theo JSON schema. Đường Codex viết theo tài liệu của OpenAI, chưa chạy thử với tài khoản thật.
 
 ## Dùng
 
@@ -54,9 +56,10 @@ Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). File này đ�
 | Biến | Mặc định | |
 |---|---|---|
 | `CHINA_SUB_MODEL` | `claude-opus-5-5` | Model dịch. Đặt `claude-sonnet-5-5` cho rẻ hơn |
+| `CHINA_SUB_ENGINE` | `api` nếu có key, không thì `claude` | `claude` hoặc `codex`: dùng trực tiếp CLI đã đăng nhập; `api`: Claude API |
 | `CHINA_SUB_SOURCE` | `auto` | `ocr` để luôn đọc sub cứng, `asr` để luôn nghe giọng nói |
 
-Hai biến này chỉ áp dụng cho dòng lệnh; giao diện cửa sổ dùng lựa chọn trong App Config.
+Các biến này chỉ áp dụng cho dòng lệnh; giao diện cửa sổ dùng lựa chọn trong App Config.
 
 ## Build từ mã nguồn
 
