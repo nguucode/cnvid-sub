@@ -1,0 +1,3 @@
+# Ghim dung ban da build va chay thu: build script cua ort-sys 2.0.0-rc.10 doan thu muc target theo bo cuc cua cargo ban nay.
+[toolchain]
+channel = "1.99.1"
