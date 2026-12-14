@@ -1,5 +1,5 @@
 # Cài china-sub cho người dùng hiện tại (không cần quyền admin):
-#   irm https://raw.githubusercontent.com/nguucode/china-sub/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/nguucode/cnvid-sub/main/install.ps1 | iex
 # Cài từ bản build tại máy:  .\install.ps1 -Exe target\release\china-sub.exe
 param([string]$Exe)
 $ErrorActionPreference = 'Stop'
@@ -11,7 +11,7 @@ if ($Exe) {
     Copy-Item $Exe $dest -Force
 } else {
     Write-Host 'Dang tai china-sub.exe...'
-    Invoke-WebRequest 'https://github.com/nguucode/china-sub/releases/latest/download/china-sub.exe' -OutFile $dest
+    Invoke-WebRequest 'https://github.com/nguucode/cnvid-sub/releases/latest/download/china-sub.exe' -OutFile $dest
 }
 
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')

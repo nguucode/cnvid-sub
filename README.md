@@ -13,7 +13,7 @@ CSV lưu UTF-8 có BOM, mở thẳng bằng Excel không lỗi font. Cột `note
 Mở PowerShell và chạy:
 
 ```powershell
-irm https://raw.githubusercontent.com/nguucode/china-sub/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/nguucode/cnvid-sub/main/install.ps1 | iex
 ```
 
 Script cài mọi thứ cần thiết cho người dùng hiện tại, không cần quyền admin:
@@ -22,7 +22,7 @@ Script cài mọi thứ cần thiết cho người dùng hiện tại, không c�
 - cài ffmpeg và Visual C++ runtime bằng winget nếu máy chưa có;
 - chạy `china-sub --setup` để tải sẵn model OCR và model nhận dạng giọng nói (khoảng 600 MB) vào `%LOCALAPPDATA%\china-sub\models`.
 
-Cách khác: tải `china-sub.exe` ở trang [Releases](https://github.com/nguucode/china-sub/releases), tự cài ffmpeg (`winget install Gyan.FFmpeg`), rồi chạy `china-sub --setup`.
+Cách khác: tải `china-sub.exe` ở trang [Releases](https://github.com/nguucode/cnvid-sub/releases), tự cài ffmpeg (`winget install Gyan.FFmpeg`), rồi chạy `china-sub --setup`.
 
 Để dịch, tool cần một trong hai:
 

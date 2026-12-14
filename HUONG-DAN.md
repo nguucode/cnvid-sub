@@ -11,7 +11,7 @@ Tool này nhận một video tiếng Trung và làm ra phụ đề tiếng Việ
 Bấm phím **Windows**, gõ `PowerShell`, bấm Enter. Một cửa sổ xanh hoặc đen hiện ra. Copy dòng dưới đây, dán vào cửa sổ đó (chuột phải để dán) rồi bấm Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/nguucode/china-sub/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/nguucode/cnvid-sub/main/install.ps1 | iex
 ```
 
 Lệnh này tự cài tool, cài thêm các chương trình tool cần (ffmpeg, Visual C++ runtime) và tải về khoảng 600 MB dữ liệu nhận dạng chữ và giọng nói. Mất 5–15 phút tuỳ mạng. Thấy dòng `Da cai: ...` là xong.
