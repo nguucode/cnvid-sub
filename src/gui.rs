@@ -39,7 +39,16 @@ fn black() -> FontFamily {
 
 enum Msg {
     Log(String),
-    Done(Result<PathBuf, String>),
+    Start(usize),                                 // bắt đầu video thứ mấy trong hàng chờ
+    Done(usize, Result<PathBuf, (String, bool)>), // lỗi kèm cờ "dừng cả hàng chờ": bấm Huỷ, hoặc model hết lượt dùng
+}
+
+/// Trạng thái của một video trong hàng chờ.
+enum Job {
+    Waiting,
+    Running,
+    Done(PathBuf),
+    Failed(String),
 }
 
 /// Phần cấu hình được nhớ giữa các lần mở. API key không lưu ra đĩa: lấy từ biến môi trường hoặc gõ lại.
@@ -111,10 +120,9 @@ impl Run {
 
     /// Chạy xong thì đóng bước cuối; bị huỷ hoặc lỗi thì bước đang dở vẫn để dở và tiến độ đứng yên tại đó.
     fn finish(&mut self, ok: bool) {
+        self.stopped_at = Some(if ok { 1.0 } else { self.fraction() }); // video cuối xong mà video khác lỗi thì vẫn là 100%
         if ok {
             self.close_step();
-        } else {
-            self.stopped_at = Some(self.fraction());
         }
         self.ended = Some(Instant::now());
     }
@@ -220,8 +228,22 @@ fn subtitle(p: &egui::Painter, top_center: egui::Pos2, text: &str, size: f32, co
     p.galley(top_center, galley(color), color);
 }
 
+/// Lỗi của ffmpeg hay của CLI có thể dài cả trang: khung hình chỉ hiện dòng đầu, toàn bộ nằm trong file.
+fn short_error(e: &str) -> String {
+    let log = std::env::temp_dir().join("china-sub-loi.txt");
+    let mut first: String = e.lines().next().unwrap_or_default().chars().take(160).collect();
+    if e.contains("ffprobe") {
+        first += " File có thể bị hỏng hoặc không phải video: thử mở nó bằng trình phát video, hoặc chọn file khác.";
+    }
+    match std::fs::write(&log, e) {
+        Ok(()) if e.lines().count() > 1 => format!("{first}\nToàn bộ lỗi nằm trong file {}", log.display()),
+        _ => first,
+    }
+}
+
 struct App {
-    video: String,
+    queue: Vec<(PathBuf, Job)>, // các video dịch lần lượt; một video thì là hàng chờ một phần tử
+    paused: bool,               // lượt chạy vừa rồi dừng vì model hết lượt dùng
     settings: Settings,
     api_key: String,
     show_settings: bool,
@@ -242,8 +264,9 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme(&cc.egui_ctx);
         let mut app = Self {
-            // shortcut: biến này chỉ để script chạy thử điền sẵn video, người dùng thì kéo thả hoặc bấm Chọn video.
-            video: std::env::var("CHINA_SUB_GUI_VIDEO").unwrap_or_default(),
+            // shortcut: biến này chỉ để script chạy thử điền sẵn video (nhiều video cách nhau bằng dấu ;), người dùng thì kéo thả hoặc bấm Chọn video.
+            queue: std::env::var_os("CHINA_SUB_GUI_VIDEO").iter().flat_map(std::env::split_paths).map(|p| (p, Job::Waiting)).collect(),
+            paused: false,
             settings: cc.storage.and_then(|s| eframe::get_value(s, "settings")).unwrap_or_default(),
             api_key: std::env::var("ANTHROPIC_API_KEY").unwrap_or_default(),
             show_settings: false,
@@ -292,14 +315,15 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
-        let video = PathBuf::from(self.video.trim().trim_matches('"'));
-        if !video.is_file() {
-            self.phase = Phase::Failed("Không thấy file video này nữa (đã bị xoá, đổi tên, hoặc ổ đĩa chưa cắm). Bấm Chọn video để chọn lại.".into());
-            self.run = Run::new();
-            self.run.finish(false);
-            return;
-        }
         let (tx, rx) = channel();
+        // Chạy mọi video chưa xong, kể cả video lỗi ở lượt trước: tiến độ dịch dở nằm cạnh video nên không mất gì.
+        let mut todo = Vec::new();
+        for (i, (video, job)) in self.queue.iter_mut().enumerate() {
+            if !matches!(job, Job::Done(_)) {
+                *job = Job::Waiting;
+                todo.push((i, video.clone()));
+            }
+        }
         let st = &self.settings;
         let codex = !st.api && st.direct == "codex";
         let cfg = Config {
@@ -320,43 +344,62 @@ impl App {
         }));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::run(&video, &cfg).map_err(|e| e.to_string());
-            let _ = tx.send(Msg::Done(result));
-            ctx.request_repaint();
+            for (i, video) in todo {
+                let _ = tx.send(Msg::Start(i));
+                if !video.is_file() {
+                    let _ = tx.send(Msg::Done(i, Err(("Không thấy file video này nữa (đã bị xoá, đổi tên, hoặc ổ đĩa chưa cắm). Bấm Chọn video để chọn lại.".into(), false))));
+                    continue;
+                }
+                let result = crate::run(&video, &cfg).map_err(|e| (e.to_string(), CANCEL.load(Ordering::Relaxed) || e.is::<crate::Quota>()));
+                let stop = matches!(result, Err((_, true)));
+                let _ = tx.send(Msg::Done(i, result));
+                ctx.request_repaint();
+                if stop {
+                    break;
+                }
+            }
         });
-        (self.rx, self.phase, self.run, self.note) = (Some(rx), Phase::Running, Run::new(), String::new());
+        (self.rx, self.phase, self.run, self.note, self.paused) = (Some(rx), Phase::Running, Run::new(), String::new(), false);
         (self.stopping, self.confirm_cancel, self.rejected) = (false, None, String::new());
     }
 
-    /// Trả về true đúng lúc lượt chạy vừa kết thúc.
+    /// Trả về true đúng lúc cả hàng chờ vừa chạy xong hoặc dừng.
     fn poll(&mut self) -> bool {
         let Some(rx) = &self.rx else { return false };
-        let mut end = None;
+        let mut end = None; // Some(lý do dừng giữa chừng, nếu có) khi cả hàng chờ đã chạy xong hoặc dừng
         for msg in rx.try_iter() {
             match msg {
                 Msg::Log(line) => self.run.log(&line),
-                Msg::Done(result) => end = Some(result),
+                Msg::Start(i) => (self.queue[i].1, self.run) = (Job::Running, Run::new()),
+                Msg::Done(i, result) => {
+                    self.run.finish(result.is_ok());
+                    // Video bị dừng giữa chừng thì quay về "chờ": lượt sau chạy tiếp từ nó.
+                    let (job, halt) = match result {
+                        Ok(path) => (Job::Done(path), None),
+                        Err((e, true)) => (Job::Waiting, Some(e)),
+                        Err((e, false)) => (Job::Failed(short_error(&e)), None),
+                    };
+                    self.queue[i].1 = job;
+                    if halt.is_some() || !self.queue.iter().any(|j| matches!(j.1, Job::Waiting)) {
+                        end = Some(halt);
+                    }
+                }
             }
         }
-        if let Some(result) = end {
-            self.run.finish(result.is_ok());
+        if let Some(halt) = end {
             self.rx = None;
-            self.phase = match result {
-                Ok(path) => Phase::Done(path),
-                Err(e) if e == "Đã huỷ." => Phase::Failed(e),
-                Err(e) => {
-                    // Lỗi của ffmpeg hay của CLI có thể dài cả trang: khung hình chỉ hiện dòng đầu, toàn bộ nằm trong file.
-                    let log = std::env::temp_dir().join("china-sub-loi.txt");
-                    let mut first: String = e.lines().next().unwrap_or_default().chars().take(160).collect();
-                    if e.contains("ffprobe") {
-                        first += " File có thể bị hỏng hoặc không phải video: thử mở nó bằng trình phát video, hoặc chọn file khác.";
-                    }
-                    Phase::Failed(match std::fs::write(&log, &e) {
-                        _ if e.lines().count() <= 1 => first,
-                        Ok(()) => format!("{first}\nToàn bộ lỗi nằm trong file {}", log.display()),
-                        Err(_) => first,
-                    })
-                }
+            self.paused = halt.as_ref().is_some_and(|e| e != "Đã huỷ.");
+            let many = self.queue.len() > 1;
+            let failed = self.queue.iter().find_map(|(video, job)| match job {
+                Job::Failed(e) if many => Some(format!("{}: {e}", video.file_name().unwrap_or_default().to_string_lossy())),
+                Job::Failed(e) => Some(e.clone()),
+                _ => None,
+            });
+            let last = self.queue.iter().rev().find_map(|j| if let Job::Done(csv) = &j.1 { Some(csv.clone()) } else { None });
+            self.phase = match (halt.or(failed), last) {
+                (Some(e), _) => Phase::Failed(e),
+                (None, Some(csv)) => Phase::Done(csv),
+                (None, None) => Phase::Idle,
             };
             return true;
         }
@@ -364,19 +407,26 @@ impl App {
     }
 
     fn browse(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_file() {
-            self.set_video(p);
+        if let Some(p) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_files() {
+            self.set_videos(p);
         }
     }
 
-    fn set_video(&mut self, p: PathBuf) {
-        let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        if !VIDEO_EXT.contains(&ext.as_str()) {
-            self.rejected = format!("{} không phải file video. Thả file mp4, mkv, mov, avi, webm, flv, ts hoặc m4v.", p.file_name().unwrap_or_default().to_string_lossy());
+    /// Hàng chờ mới thay hàng chờ cũ. Video dịch dở ở hàng chờ cũ không mất tiến độ: chọn lại nó là chạy tiếp.
+    fn set_videos(&mut self, videos: Vec<PathBuf>) {
+        if videos.is_empty() {
             return;
         }
-        self.rejected.clear();
-        (self.video, self.phase, self.run, self.note) = (p.display().to_string(), Phase::Idle, Run::new(), String::new());
+        let is_video = |p: &PathBuf| VIDEO_EXT.contains(&p.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str());
+        self.rejected = match videos.iter().find(|p| !is_video(p)) {
+            Some(p) => format!("{} không phải file video. Thả file mp4, mkv, mov, avi, webm, flv, ts hoặc m4v.", p.file_name().unwrap_or_default().to_string_lossy()),
+            None => String::new(),
+        };
+        let videos: Vec<_> = videos.into_iter().filter(is_video).collect();
+        if !videos.is_empty() {
+            self.queue = videos.into_iter().map(|p| (p, Job::Waiting)).collect();
+            (self.phase, self.run, self.note, self.paused) = (Phase::Idle, Run::new(), String::new(), false);
+        }
     }
 
     /// File CSV đã nằm cạnh video; nút này lưu thêm một bản ở chỗ người dùng chọn.
@@ -415,7 +465,7 @@ impl App {
     fn control_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let has_video = !self.video.trim().is_empty();
+                let has_video = !self.queue.is_empty();
                 let ready = self.problem().is_none();
                 match self.phase {
                     Phase::Running => {
@@ -433,16 +483,17 @@ impl App {
                         }
                     }
                     Phase::Done(_) => {
-                        if button(ui, "Lưu bản sao…", Kind::Primary, true).clicked() {
+                        let one = self.queue.len() == 1; // nhiều video thì mỗi CSV đã nằm cạnh video của nó
+                        if one && button(ui, "Lưu bản sao…", Kind::Primary, true).clicked() {
                             self.save_copy();
                         }
-                        if button(ui, "Chọn video khác…", Kind::Outline, true).clicked() {
+                        if button(ui, "Chọn video khác…", if one { Kind::Outline } else { Kind::Primary }, true).clicked() {
                             self.browse();
                         }
                     }
                     Phase::Idle | Phase::Failed(_) => {
                         let again = matches!(self.phase, Phase::Failed(_));
-                        if has_video && button(ui, if again { "Dịch lại" } else { "Dịch" }, Kind::Primary, ready).clicked() {
+                        if has_video && button(ui, if again { "Dịch tiếp" } else { "Dịch" }, Kind::Primary, ready).clicked() {
                             self.start(ui.ctx());
                         }
                         let kind = if has_video { Kind::Outline } else { Kind::Primary };
@@ -459,8 +510,11 @@ impl App {
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add_space((ui.available_height() - 42.0).max(0.0) / 2.0);
-                    let path = PathBuf::from(self.video.trim());
-                    let name = path.file_name().map(|n| n.to_string_lossy().to_string());
+                    let name = match &self.queue[..] {
+                        [] => None,
+                        [(path, _)] => path.file_name().map(|n| n.to_string_lossy().to_string()),
+                        many => Some(format!("{} video", many.len())),
+                    };
                     let title = RichText::new(name.as_deref().unwrap_or("Chưa chọn video")).font(FontId::new(17.0, semibold()));
                     ui.add(egui::Label::new(title.color(if name.is_some() { TEXT } else { MUTED })).truncate());
                     let source = SOURCES.iter().find(|s| s.0 == self.settings.source).map_or("", |s| s.1);
@@ -537,8 +591,10 @@ impl App {
         p.rect_stroke(r, 0.0, if dropping { Stroke::new(2.0, YELLOW) } else { Stroke::new(1.0, RULE) }, StrokeKind::Inside);
 
         let (run, narrow) = (&self.run, r.width() < 520.0);
-        let has_video = !self.video.trim().is_empty();
+        let has_video = !self.queue.is_empty();
         let idle = matches!(self.phase, Phase::Idle);
+        let n = self.queue.len();
+        let n_done = self.queue.iter().filter(|j| matches!(j.1, Job::Done(_))).count();
 
         // Danh sách bước, góc trên trái. Lúc chưa chạy nó cho biết tool sẽ làm những gì.
         if !narrow && (has_video || !idle) {
@@ -594,6 +650,7 @@ impl App {
             Phase::Idle => match self.problem() {
                 Some(problem) => ("Chưa dịch được".to_string(), problem.to_string(), ERR),
                 None if !has_video => ("Kéo video thả vào đây".to_string(), "hoặc bấm Chọn video ở góc dưới".to_string(), YELLOW),
+                None if n > 1 => (format!("Sẵn sàng dịch {n} video"), "Dịch lần lượt từng video, có thể mất vài giờ. Cứ để cửa sổ này mở.".to_string(), YELLOW),
                 None => ("Sẵn sàng dịch".to_string(), "Video dài có thể chạy vài chục phút. Cứ để cửa sổ này mở.".to_string(), YELLOW),
             },
             Phase::Running if self.stopping => ("Đang dừng lại".to_string(), "Chờ bước đang chạy dừng hẳn.".to_string(), YELLOW),
@@ -612,15 +669,18 @@ impl App {
                 };
                 (line, detail, YELLOW)
             }
+            Phase::Done(_) if n > 1 => (format!("Đã dịch xong {n} video"), "Mỗi file CSV nằm cạnh video của nó, cùng tên với video.".to_string(), YELLOW),
             Phase::Done(path) => {
                 let detail = if self.note.is_empty() { format!("{}\n{}", run.detail, path.display()) } else { self.note.clone() };
                 let flagged = run.detail.contains("lỗi CRITICAL/HIGH, xem");
                 (if flagged { "Đã dịch xong, có dòng cần xem lại" } else { "Đã dịch xong" }.to_string(), detail, YELLOW)
             }
             Phase::Failed(e) if e == "Đã huỷ." => {
-                let kept = if run.took[1].is_some() { "Lời gốc đã đọc xong và được giữ lại. Bấm Dịch lại thì không phải đọc lại." } else { "Chưa có gì được lưu. Bấm Dịch lại để chạy từ đầu." };
+                let kept = if run.took[1].is_some() { "Phần đã làm xong được giữ lại. Bấm Dịch tiếp để chạy tiếp từ chỗ dừng." } else { "Chưa có gì được lưu. Bấm Dịch tiếp để chạy lại từ đầu." };
                 ("Đã huỷ".to_string(), kept.to_string(), YELLOW)
             }
+            Phase::Failed(e) if self.paused => ("Tạm dừng: model hết lượt dùng".to_string(), e.clone(), YELLOW),
+            Phase::Failed(e) if n > 1 => (format!("Xong {n_done} trên {n} video"), e.clone(), ERR),
             Phase::Failed(e) => ("Không dịch được".to_string(), e.clone(), ERR),
         };
         let width = r.width() - 64.0;
@@ -640,6 +700,46 @@ impl App {
             let at = pos2(r.center().x, top + line_h + 8.0);
             p.galley(at + vec2(0.0, 1.5), detail_job(Color32::BLACK), Color32::BLACK);
             p.galley(at, detail_job(TEXT), TEXT);
+        }
+
+        // Hàng chờ, dưới danh sách bước: video nào xong, đang chạy, lỗi, còn chờ. Một video thì không cần.
+        if n > 1 {
+            let x = r.left() + 30.0;
+            let list_top = r.top() + if narrow { 24.0 } else { 30.0 + STEPS.len() as f32 * 25.0 + 6.0 };
+            let at = self.queue.iter().position(|j| matches!(j.1, Job::Running));
+            let fit = if narrow { 0 } else { (((top - 14.0 - list_top - 24.0) / 22.0).max(0.0) as usize).min(n) };
+            // Không đủ chỗ cho cả hàng chờ thì giữ video đang chạy (hoặc video chưa xong đầu tiên) trong tầm nhìn.
+            let focus = at.or_else(|| self.queue.iter().position(|j| !matches!(j.1, Job::Done(_)))).unwrap_or(0);
+            let first = focus.saturating_sub(1).min(n - fit);
+            let mut head = match at {
+                Some(i) => format!("VIDEO {} TRÊN {n}", i + 1),
+                None if idle => format!("HÀNG CHỜ · {n} VIDEO"),
+                None => format!("ĐÃ XONG {n_done} TRÊN {n} VIDEO"),
+            };
+            if (1..n).contains(&fit) {
+                head += &format!(" · ĐANG HIỆN {}–{}", first + 1, first + fit);
+            }
+            p.text(pos2(x - 5.0, list_top + 11.0), Align2::LEFT_CENTER, head, FontId::new(12.5, semibold()), MUTED);
+            for (k, (video, job)) in self.queue.iter().enumerate().skip(first).take(fit) {
+                let c = pos2(x, list_top + 24.0 + (k - first) as f32 * 22.0 + 11.0);
+                let (state, font, color) = match job {
+                    Job::Waiting => ("chờ".to_string(), FontId::proportional(14.0), DIM),
+                    Job::Running => ("đang chạy".to_string(), FontId::new(14.0, semibold()), TEXT),
+                    Job::Done(csv) => (format!("xong · {}", csv.display()), FontId::proportional(14.0), MUTED),
+                    Job::Failed(e) => (format!("lỗi: {}", e.replace('\n', " ")), FontId::proportional(14.0), ERR),
+                };
+                match job {
+                    Job::Waiting => p.circle_stroke(c, 3.5, Stroke::new(1.0, DIM)),
+                    Job::Running => p.circle_filled(c, 4.5, YELLOW),
+                    Job::Done(_) => p.circle_filled(c, 3.5, MUTED),
+                    Job::Failed(_) => p.circle_stroke(c, 4.0, Stroke::new(1.5, ERR)),
+                };
+                let text = format!("{} · {state}", video.file_name().unwrap_or_default().to_string_lossy());
+                let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(r.right() - 28.0 - (x + 14.0));
+                let galley = p.layout_job(job);
+                p.galley(pos2(x + 14.0, c.y - galley.size().y / 2.0), galley, color);
+            }
         }
 
         // Vạch tiến độ dọc mép dưới khung.
@@ -672,8 +772,8 @@ impl eframe::App for App {
         }
         if self.running() {
             ui.ctx().request_repaint_after(Duration::from_millis(500)); // đồng hồ "Đã chạy"
-        } else if let Some(p) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.set_video(p);
+        } else {
+            self.set_videos(ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()));
         }
         let bar = |fill: Color32| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(24, 0));
         egui::Panel::top("top").exact_size(52.0).show_separator_line(false).frame(bar(BG)).show(ui, |ui| self.top_strip(ui));

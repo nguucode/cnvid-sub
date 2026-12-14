@@ -51,6 +51,29 @@ Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 
 
 Hai chấm ở góc trên bên phải báo máy đã đủ ffmpeg và cách dịch đang chọn có dùng được không: xanh là được, đỏ là thiếu. Nút **Cài đặt** mở cột chọn nguồn lời gốc và cách dịch; bình thường để nguyên là được.
 
+### Dịch nhiều video một lượt
+
+Ở bước 2, chọn nhiều video cùng lúc: trong hộp thoại **Chọn video…** giữ phím **Ctrl** rồi bấm từng video, hoặc bôi chọn nhiều video trong thư mục rồi kéo thả cả cụm vào cửa sổ. Bấm **Dịch**, tool dịch lần lượt từng video, xong cái này mới sang cái kia.
+
+Trong khung hình có thêm danh sách video. Mỗi dòng ghi tên video và trạng thái: **chờ**, **đang chạy**, **xong** (kèm đường dẫn file kết quả) hoặc **lỗi** (kèm lý do). Dòng tiêu đề của danh sách cho biết đang ở video thứ mấy, ví dụ "VIDEO 2 TRÊN 5". Dòng chữ vàng lớn và phần trăm là của video đang chạy.
+
+Một video bị lỗi (ví dụ file hỏng) thì tool ghi lỗi rồi chạy tiếp video sau. Bấm **Huỷ** thì dừng video đang chạy và cả các video còn lại.
+
+Mỗi lần chọn hoặc thả video là thay danh sách cũ bằng danh sách mới. Muốn dịch chung một lượt thì chọn tất cả trong một lần.
+
+### Hết token thì chạy tiếp
+
+Tool lưu lại phần đã dịch sau mỗi đoạn. Nên nếu đang chạy mà bị dừng (bạn bấm Huỷ, mất mạng, máy tắt, hoặc tài khoản AI hết lượt dùng) thì **không mất phần đã dịch và không bị tính tiền lại phần đó**.
+
+Khi tài khoản AI hết lượt dùng, cửa sổ hiện **Tạm dừng: model hết lượt dùng**. Các video chưa dịch vẫn nằm trong danh sách ở trạng thái **chờ**. Bạn làm một trong hai cách:
+
+- Đợi tới lúc tài khoản dùng lại được (gói thuê bao thường hồi sau vài giờ), rồi bấm **Dịch tiếp**. Cứ để cửa sổ mở trong lúc đợi.
+- Bấm **Cài đặt**, đổi sang cách dịch khác ở mục **Dịch bằng**, rồi bấm **Dịch tiếp**.
+
+Tool chạy tiếp từ đúng chỗ dừng. Nếu đã lỡ đóng cửa sổ thì mở lại tool, chọn lại các video chưa xong rồi bấm **Dịch**: tool vẫn chạy tiếp từ chỗ dừng của từng video. Đừng chọn lại video đã có file `.csv`, vì tool sẽ dịch lại video đó từ đầu.
+
+Trong lúc dịch dở, cạnh video có file `tên-video.vi.json`. Đó là phần đã dịch được lưu tạm; đừng xoá. Dịch xong tool tự xoá nó.
+
 Máy không có card đồ họa thì video không có chữ Trung in sẵn trên hình sẽ chạy rất lâu, vì tool phải nghe giọng nói bằng CPU.
 
 ### Kết quả
@@ -70,8 +93,9 @@ Khi có lỗi, cửa sổ hiện **Không dịch được** kèm lý do bên dư
 | `Chưa có API key` | Bấm **Cài đặt** rồi nhập key, hoặc chọn **App AI đã đăng nhập trên máy**. |
 | `Không thấy Claude Code CLI` / `Không thấy Codex CLI` | Cài app tương ứng và đăng nhập, hoặc bấm **Cài đặt** để chọn cách dịch khác. |
 | Lỗi có chữ `401` hoặc `authentication` | Key sai hoặc đã bị xoá. Tạo key mới rồi chạy lại lệnh `setx` ở bước 3. |
-| Lỗi có chữ `credit` hoặc `billing` | Tài khoản Claude hết tiền. Nạp thêm ở mục Billing. |
+| Lỗi có chữ `credit` hoặc `billing` | Tài khoản Claude hết tiền. Nạp thêm ở mục Billing, rồi bấm **Dịch tiếp**. |
+| **Tạm dừng: model hết lượt dùng** | Tài khoản AI hết lượt dùng. Phần đã dịch vẫn còn. Xem mục "Hết token thì chạy tiếp" ở Phần 2. |
 | `Không đọc được lời thoại nào` | Video không có tiếng nói tiếng Trung và cũng không có chữ Trung trên hình. |
 | Phụ đề lệch giờ, sai câu, sai tên nhân vật | Mở file `.csv` bằng Excel và sửa cột **vi**. Khi lưu chọn kiểu **CSV UTF-8 (Comma delimited)**. |
 
-Muốn chạy lại từ đầu cho một video, xoá các file `tên-video.zh.ocr.json` / `tên-video.zh.asr.json` cạnh video rồi kéo video vào lại.
+Muốn chạy lại từ đầu cho một video, xoá các file `tên-video.zh.ocr.json` / `tên-video.zh.asr.json` và `tên-video.vi.json` (nếu có) cạnh video rồi kéo video vào lại.
