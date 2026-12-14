@@ -11,10 +11,9 @@
 #   "nvidia-cudnn-cu12==9.*; sys_platform == 'win32'",
 # ]
 # ///
-"""Video tiếng Trung -> <video>.csv (id, start, end, zh, vi, note), .srt, .ass, .glossary.md, .summary.md.
+"""Video tiếng Trung -> <video>.csv (id, start, end, zh, vi, note).
 
     uv run china_sub.py "video.mp4"      (hoặc kéo video thả vào run.bat)
-    uv run china_sub.py "video.csv"      chỉ xuất lại .srt/.ass từ CSV (sau khi sửa bản dịch trong Excel)
 
 Biến môi trường (tuỳ chọn):
     ANTHROPIC_API_KEY   key Claude API. Không có thì dịch qua Claude Code CLI (`claude -p`, tính vào gói subscription)
@@ -81,7 +80,7 @@ def transcribe(video):
 
     device = pick_device()
     compute = "float16" if device == "cuda" else "int8"
-    log(f"[1/5] Nhận dạng giọng nói: {ASR_MODEL} trên {device} ({compute})"
+    log(f"[1/4] Nhận dạng giọng nói: {ASR_MODEL} trên {device} ({compute})"
         + ("" if device == "cuda" else ". Không thấy GPU NVIDIA, chạy CPU sẽ chậm."))
     model = WhisperModel(ASR_MODEL, device=device, compute_type=compute)
     segments, info = model.transcribe(
@@ -111,7 +110,7 @@ def ocr_engine():
 
 
 def ocr_text(eng, frame):
-    """(chữ Hán của dòng sub, khung [x0, y0, x1, y1] theo pixel của frame); ("", None) nếu không có."""
+    """Chữ Hán của dòng sub trong frame; "" nếu không có."""
     top = int(frame.shape[0] * OCR_TOP)
     crop = frame[top::2, ::2].copy()   # nửa độ phân giải là đủ cho chữ sub, OCR nhanh gấp mấy lần
     res, _ = eng(crop)
@@ -120,12 +119,8 @@ def ocr_text(eng, frame):
         cx = (box[0][0] + box[2][0]) / 2
         # Bỏ chữ rác, chữ không phải tiếng Trung và watermark ở hai góc.
         if float(score) >= 0.9 and HAN.search(text) and 0.2 * crop.shape[1] < cx < 0.8 * crop.shape[1]:
-            parts.append((round(box[0][1] / 15), box[0][0], text, box))
-    if not parts:
-        return "", None
-    xs = [int(p[0] * 2) for _, _, _, b in parts for p in b]
-    ys = [int(p[1] * 2) + top for _, _, _, b in parts for p in b]
-    return "".join(t for _, _, t, _ in sorted(parts, key=lambda p: p[:2])), [min(xs), min(ys), max(xs), max(ys)]
+            parts.append((round(box[0][1] / 15), box[0][0], text))
+    return "".join(t for _, _, t in sorted(parts))
 
 
 def frames_at(video, times):
@@ -159,7 +154,7 @@ def has_hardsub(video, eng):
     with av.open(str(video)) as c:
         dur = float(c.duration or 0) / 1e6
     times = [dur * (i + 0.5) / 20 for i in range(20)]
-    hits = sum(bool(ocr_text(eng, f)[0]) for f in frames_at(video, times))
+    hits = sum(bool(ocr_text(eng, f)) for f in frames_at(video, times))
     return hits >= 6
 
 
@@ -170,7 +165,7 @@ def similar(a, b):
 def ocr_subs(video, eng):
     from opencc import OpenCC
     t2s = OpenCC("t2s")
-    log(f"[1/5] Đọc sub cứng trên hình (OCR, {1 / OCR_STEP:.0f} frame/giây)")
+    log(f"[1/4] Đọc sub cứng trên hình (OCR, {1 / OCR_STEP:.0f} frame/giây)")
     rows, cur = [], None
 
     def close(seg):
@@ -181,20 +176,17 @@ def ocr_subs(video, eng):
         if last and similar(text, last["zh"]) and seg["start"] - last["end"] <= 0.6:
             last["end"] = seg["end"]                      # OCR hụt một frame giữa cùng một câu
             return
-        rows.append({"id": len(rows) + 1, "start": seg["start"], "end": seg["end"], "zh": text, "box": seg["box"]})
+        rows.append({"id": len(rows) + 1, "start": seg["start"], "end": seg["end"], "zh": text})
         log(f"  {fmt_ts(seg['start'])} {text}")
 
     for t, frame in every_frame(video, OCR_STEP):
-        text, box = ocr_text(eng, frame)
-        text = t2s.convert(text)
+        text = t2s.convert(ocr_text(eng, frame))
         if cur and text and similar(text, cur["seen"].most_common(1)[0][0]):
             cur["end"] = t + OCR_STEP
             cur["seen"][text] += 1
-            b = cur["box"]   # khung bao mọi frame của câu, để ASS che kín
-            cur["box"] = [min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3])]
             continue
         close(cur)
-        cur = {"start": t, "end": t + OCR_STEP, "seen": Counter([text]), "box": box} if text else None
+        cur = {"start": t, "end": t + OCR_STEP, "seen": Counter([text])} if text else None
     close(cur)
     return rows
 
@@ -266,7 +258,7 @@ def system_prompt(source):
 {SOURCE_NOTE[source]} Mỗi dòng có id, thời gian (giây) và chữ Hán."""
 
 
-MD_SCHEMA = {   # một file markdown: glossary, summary
+MD_SCHEMA = {   # một file markdown: glossary
     "type": "object",
     "properties": {"md": {"type": "string"}},
     "required": ["md"],
@@ -300,7 +292,7 @@ def lines_text(rows, field="zh"):
 
 
 def make_glossary(rows):
-    log("[2/5] Đọc toàn bộ lời gốc, chốt keyword, nhân vật, xưng hô, glossary")
+    log("[2/4] Đọc toàn bộ lời gốc, chốt keyword, nhân vật, xưng hô, glossary")
     out = ask_json(f"""Đây là TOÀN BỘ lời gốc của video. Chưa dịch. Làm mục 2a–2c của hướng dẫn:
 viết glossary.md (markdown, tiếng Việt) gồm: tệp keyword và hệ quả văn phong; danh sách nhân vật (tên Hán Việt, giới tính, vai); bảng xưng hô theo từng cặp nhân vật; bảng thuật ngữ, tên riêng; các chỗ nghi lời gốc bị nhận sai.
 
@@ -309,7 +301,7 @@ viết glossary.md (markdown, tiếng Việt) gồm: tệp keyword và hệ qu�
 
 
 def translate(rows, glossary):
-    log(f"[3/5] Dịch {len(rows)} dòng bằng {MODEL} ({BACKEND})")
+    log(f"[3/4] Dịch {len(rows)} dòng bằng {MODEL} ({BACKEND})")
     done = {}
     for i in range(0, len(rows), CHUNK):
         chunk = rows[i:i + CHUNK]
@@ -341,7 +333,7 @@ def translate(rows, glossary):
 
 
 def review(rows, glossary):
-    log("[4/5] Soát đối kháng (G11) và sửa")
+    log("[4/4] Soát đối kháng (G11) và sửa")
     fixes = 0
     for i in range(0, len(rows), CHUNK):
         chunk = rows[i:i + CHUNK]
@@ -362,22 +354,6 @@ Chỉ trả các dòng CẦN SỬA (vi là bản đã sửa, note ghi mức lỗ
                 r["note"] = "; ".join(x for x in (r["note"], "soát: " + it["note"]) if x)
                 fixes += 1
     log(f"  sửa {fixes} dòng")
-
-
-def summarize(rows, glossary):
-    log("[5/5] Tóm tắt nội dung")
-    table = "\n".join(f'{r["id"]}\t{fmt_ts(r["start"])}\t{r["vi"]}\t{r["note"]}' for r in rows)
-    out = ask_json(f"""Viết summary.md (markdown, tiếng Việt) cho người chưa xem video, chỉ dựa vào phụ đề đã dịch dưới đây:
-1. Một câu: video nói về gì.
-2. Tóm tắt nội dung theo trình tự, văn xuôi, dùng tên nhân vật theo glossary. Không thêm tình tiết phụ đề không có.
-3. Mục "Chỗ chưa chắc": các điểm phụ đề không đủ để hiểu chắc chắn (không rõ ai nói, nguồn hỏng, mốc thời gian lệch...), kèm id dòng.
-
-## glossary.md
-{glossary}
-
-## id\tthời điểm\tvi\tnote
-{table}""", MD_SCHEMA)
-    return out["md"]
 
 
 # ---------- QA + CSV ----------
@@ -407,95 +383,6 @@ def fmt_ts(sec):
     return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
 
 
-def write_srt(rows, path):
-    def ts(sec):
-        return fmt_ts(sec).replace(".", ",")
-    with open(path, "w", encoding="utf-8") as f:
-        n = 0
-        for r in rows:
-            if r["vi"]:
-                n += 1
-                f.write(f'{n}\n{ts(r["start"])} --> {ts(r["end"])}\n{r["vi"]}\n\n')
-
-
-def write_ass(rows, path, size):
-    """ASS: video có sub cứng thì vẽ dải nền đen che đúng chỗ chữ Trung rồi in chữ Việt lên; không thì sub ở đáy."""
-    w, h = size
-    def ts(sec):
-        return fmt_ts(sec)[1:-1]   # ASS: h:mm:ss.cc
-    fs = round(h * 0.05)
-    head = f"""[Script Info]
-ScriptType: v4.00+
-PlayResX: {w}
-PlayResY: {h}
-WrapStyle: 0
-ScaledBorderAndShadow: yes
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Arial,{fs},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,{max(2, fs // 16)},0,2,{w // 20},{w // 20},{round(h * 0.06)},1
-Style: Cover,Arial,{fs},&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,3,{max(4, fs // 6)},0,5,{w // 20},{w // 20},0,1
-Style: Box,Arial,{fs},&H00000000,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-    lines = []
-    for r in rows:
-        if not r["vi"]:
-            continue
-        text = r["vi"].replace("{", "(").replace("}", ")")
-        start, end = ts(r["start"]), ts(r["end"])
-        box = r.get("box")
-        if box:
-            pad = round((box[3] - box[1]) * 0.4)
-            x0, y0, x1, y1 = box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad
-            lines.append(f"Dialogue: 0,{start},{end},Box,,0,0,0,,{{\\p1\\pos(0,0)}}m {x0} {y0} l {x1} {y0} {x1} {y1} {x0} {y1}")
-            fsize = max(round((box[3] - box[1]) * 0.85), round(h * 0.035))
-            lines.append(f"Dialogue: 1,{start},{end},Cover,,0,0,0,,{{\\pos({w // 2},{(box[1] + box[3]) // 2})\\fs{fsize}}}{text}")
-        else:
-            lines.append(f"Dialogue: 0,{start},{end},Sub,,0,0,0,,{text}")
-    with open(path, "w", encoding="utf-8-sig") as f:
-        f.write(head + "\n".join(lines) + "\n")
-
-
-def video_size(video):
-    import av
-    with av.open(str(video)) as c:
-        s = c.streams.video[0]
-        return s.width, s.height
-
-
-def export_subs(rows, video):
-    write_srt(rows, video.with_suffix(".srt"))
-    write_ass(rows, video.with_suffix(".ass"), video_size(video))
-
-
-def export_from_csv(csv_path):
-    """Đọc lại CSV (có thể đã sửa trong Excel), xuất .srt/.ass. Cần video cùng tên nằm cạnh để lấy kích thước khung hình.
-
-    Chỉ lấy cột `vi` từ CSV. Timestamp và khung chữ lấy từ cache lời gốc, vì Excel hay tự đổi
-    "00:00:01.240" thành kiểu giờ và làm mất mili giây khi lưu.
-    """
-    try:
-        text = csv_path.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        sys.exit("File CSV không phải UTF-8. Trong Excel chọn File > Save As > 'CSV UTF-8 (Comma delimited)' rồi thử lại.")
-    dialect = csv.Sniffer().sniff(text.splitlines()[0], delimiters=",;\t")   # Excel một số máy lưu bằng dấu ;
-    caches = [f for f in (csv_path.with_suffix(f".zh.{src}.json") for src in ("ocr", "asr")) if f.exists()]
-    if not caches:
-        sys.exit(f"Thiếu file {csv_path.stem}.zh.ocr.json / .zh.asr.json cạnh CSV (giữ timestamp gốc). Kéo video vào để chạy lại.")
-    cache = {r["id"]: r for r in json.loads(caches[0].read_text(encoding="utf-8"))}
-    rows = [dict(cache[int(r["id"])], vi=r["vi"].strip())
-            for r in csv.DictReader(text.splitlines(), dialect=dialect) if int(r["id"]) in cache]
-    skip = {".csv", ".srt", ".ass", ".md", ".json"}
-    videos = [p for p in csv_path.parent.glob(csv_path.stem + ".*") if p.suffix.lower() not in skip]
-    if not videos:
-        sys.exit(f"Không thấy video {csv_path.stem}.* cạnh file CSV.")
-    export_subs(rows, videos[0])
-    log(f"Đã xuất {csv_path.with_suffix('.srt').name} và {csv_path.with_suffix('.ass').name}")
-
-
 def write_csv(rows, path):
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -507,8 +394,6 @@ def write_csv(rows, path):
 def main():
     if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file():
         sys.exit('Cách dùng: kéo video thả vào run.bat, hoặc: uv run china_sub.py "video.mp4"')
-    if sys.argv[1].lower().endswith(".csv"):
-        return export_from_csv(Path(sys.argv[1]).resolve())
     if BACKEND == "cli" and not shutil.which("claude"):
         sys.exit("Không có key Claude API và cũng không có Claude Code CLI. Chạy setup.bat để nhập key.")
     video = Path(sys.argv[1]).resolve()
@@ -521,7 +406,7 @@ def main():
         if cached:
             source = cached[0]
         else:
-            log("[0/5] Kiểm tra video có sub cứng tiếng Trung không")
+            log("[0/4] Kiểm tra video có sub cứng tiếng Trung không")
             eng = ocr_engine()
             source = "ocr" if has_hardsub(video, eng) else "asr"
             log(f"  -> {'có sub cứng, dùng OCR' if source == 'ocr' else 'không có sub cứng, nghe giọng nói'}")
@@ -530,7 +415,7 @@ def main():
     cache = video.with_suffix(f".zh.{source}.json")
     if cache.exists():
         rows = json.loads(cache.read_text(encoding="utf-8"))
-        log(f"[1/5] Dùng lời gốc đã có: {cache.name} ({len(rows)} dòng)")
+        log(f"[1/4] Dùng lời gốc đã có: {cache.name} ({len(rows)} dòng)")
     else:
         rows = ocr_subs(video, eng or ocr_engine()) if source == "ocr" else transcribe(video)
         cache.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -540,7 +425,6 @@ def main():
     SYSTEM = system_prompt(source)
 
     glossary = make_glossary(rows)
-    video.with_suffix(".glossary.md").write_text(glossary, encoding="utf-8")
     done = translate(rows, glossary)
     for r in rows:
         it = done.get(r["id"], {"vi": "", "note": "CRITICAL: thiếu bản dịch"})
@@ -548,8 +432,6 @@ def main():
     review(rows, glossary)
     bad = qa(rows)
     write_csv(rows, out_csv)
-    export_subs(rows, video)
-    video.with_suffix(".summary.md").write_text(summarize(rows, glossary), encoding="utf-8")
     log(f"\nXong trong {time.time() - t0:.0f}s: {out_csv}")
     log("QA: " + ("không có lỗi CRITICAL/HIGH." if not bad else f"{bad} lỗi CRITICAL/HIGH, xem cột note."))
 

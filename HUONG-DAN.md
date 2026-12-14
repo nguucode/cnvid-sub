@@ -44,36 +44,13 @@ Cập nhật driver NVIDIA lên bản mới, qua GeForce Experience hoặc trang
 
 **Kéo file video thả lên `run.bat`.** Muốn dịch nhiều video thì kéo nhiều video cùng lúc.
 
-Một cửa sổ đen hiện ra và báo tiến độ qua từng bước, từ `[0/5]` đến `[5/5]`. Khi thấy dòng `Xong trong ...` thì bấm phím bất kỳ để đóng.
+Một cửa sổ đen hiện ra và báo tiến độ qua từng bước, từ `[0/4]` đến `[4/4]`. Khi thấy dòng `Xong trong ...` thì bấm phím bất kỳ để đóng.
 
 **Lần chạy đầu tiên khá lâu**, có thể 10–20 phút, vì tool phải tải về khoảng 1–3 GB. Từ lần thứ hai trở đi thì nhanh: một video vài phút thường xong trong 5–10 phút.
 
 ### Kết quả
 
-Các file mới nằm **cạnh video**, cùng tên với video:
-
-| File | Dùng để làm gì |
-|---|---|
-| `tên-video.srt` | Phụ đề tiếng Việt. Mở video bằng VLC hay PotPlayer là phụ đề tự hiện. Cũng nạp được vào CapCut, Premiere, YouTube. |
-| `tên-video.ass` | Phụ đề tiếng Việt có kiểu chữ. Nếu video có sẵn chữ Trung in trên hình, file này **che chữ Trung bằng một dải đen** rồi hiện chữ Việt lên. Dùng được với VLC, PotPlayer, CapCut. |
-| `tên-video.csv` | Bảng gồm thời gian, câu gốc tiếng Trung, câu dịch tiếng Việt và ghi chú. Mở bằng Excel. |
-| `tên-video.summary.md` | Tóm tắt nội dung video, kèm những chỗ phụ đề chưa rõ. Mở bằng Notepad. |
-| `tên-video.glossary.md` | Danh sách nhân vật, cách xưng hô, tên riêng mà bản dịch đã dùng. |
-
-Muốn xem video kèm phụ đề: để file `.srt` (hoặc `.ass`) cùng thư mục với video rồi mở video bằng **VLC**. Nếu có cả hai file, VLC có thể chọn file `.srt`. Muốn dùng bản che chữ Trung thì vào menu **Subtitle → Add Subtitle File** và chọn file `.ass`.
-
-### Sửa bản dịch
-
-1. Mở file `.csv` bằng Excel.
-2. Sửa chữ ở cột **vi**. Đừng sửa cột `id`, đừng thêm hay xoá dòng.
-3. Lưu bằng **File → Save As**, chọn kiểu **CSV UTF-8 (Comma delimited)**, giữ nguyên tên file.
-4. Kéo file `.csv` thả lên `run.bat`.
-
-Tool sẽ làm lại file `.srt` và `.ass` theo bản đã sửa, mất vài giây, không dịch lại. Video phải nằm cùng thư mục với file `.csv`.
-
-### Đưa phụ đề vào video để đăng mạng
-
-TikTok, Facebook, Reels không nhận file phụ đề rời. Muốn đăng lên đó, mở video trong **CapCut**, nhập file `.srt` hoặc `.ass` vào phần phụ đề, rồi xuất video mới.
+Tool ghi ra một file **cạnh video**, cùng tên với video: `tên-video.csv`. Đây là bảng gồm thời gian, câu gốc tiếng Trung, câu dịch tiếng Việt và ghi chú. Mở bằng Excel.
 
 ---
 
@@ -89,6 +66,6 @@ Chụp màn hình cửa sổ đen gửi cho người đưa tool cho bạn. Một
 | Lỗi có chữ `credit` hoặc `billing` | Tài khoản Claude hết tiền. Nạp thêm ở mục Billing. |
 | Lỗi có chữ `cudnn`, `cublas` hoặc `.dll` | Lỗi card đồ họa. Kéo video vào **`run-cpu.bat`** thay cho `run.bat`. Tool sẽ chạy bằng CPU, chậm hơn nhưng vẫn ra kết quả. |
 | `Không đọc được lời thoại nào` | Video không có tiếng nói tiếng Trung và cũng không có chữ Trung trên hình. |
-| Phụ đề lệch giờ, sai câu, sai tên nhân vật | Sửa trong file `.csv` theo mục "Sửa bản dịch" ở trên. |
+| Phụ đề lệch giờ, sai câu, sai tên nhân vật | Mở file `.csv` bằng Excel và sửa cột **vi**. Khi lưu chọn kiểu **CSV UTF-8 (Comma delimited)**. |
 
 Muốn chạy lại từ đầu cho một video, xoá các file `tên-video.zh.ocr.json` / `tên-video.zh.asr.json` cạnh video rồi kéo video vào lại.
