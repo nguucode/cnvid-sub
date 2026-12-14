@@ -18,6 +18,8 @@ jobs:
           $sdk = (Get-ChildItem C:\VulkanSDK | Select-Object -Last 1).FullName
           "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
           "$sdk\Bin" >> $env:GITHUB_PATH
+      # build script của ort-sys chép DLL vào các thư mục này và hỏng nếu chúng chưa có
+      - run: New-Item -ItemType Directory -Force C:\t\release\examples, C:\t\release\deps
       - run: cargo test --release
       - run: cargo build --release
       - run: gh release create $env:GITHUB_REF_NAME C:\t\release\china-sub.exe --generate-notes

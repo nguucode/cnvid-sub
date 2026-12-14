@@ -36,7 +36,7 @@ setx ANTHROPIC_API_KEY "sk-ant-..."
 
 Sau đó **đóng cửa sổ PowerShell**. Key chỉ có hiệu lực với các cửa sổ mở sau lúc này.
 
-Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 và 3: tool sẽ dịch qua Claude Code. Máy có Codex CLI đăng nhập bằng tài khoản ChatGPT cũng dùng được: bấm **Cài đặt**, ở mục **Dịch bằng** chọn **ChatGPT (Codex CLI)**. Còn nếu dùng key thì chọn **Claude API**.
+Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 và 3: tool sẽ dịch qua Claude Code. Máy có Codex CLI đăng nhập bằng tài khoản ChatGPT cũng dùng được: bấm **Cài đặt**, ở mục **Dịch bằng** chọn **ChatGPT (Codex CLI)**. Máy có Antigravity CLI đăng nhập bằng tài khoản Google thì chọn **Gemini (Antigravity CLI)**. Còn nếu dùng key thì chọn **Claude API**.
 
 ---
 
@@ -91,7 +91,7 @@ Khi có lỗi, cửa sổ hiện **Không dịch được** kèm lý do bên dư
 | Không thấy `china-sub` trong Start Menu | Chạy lại lệnh cài ở Phần 1. |
 | `Không chạy được ffmpeg` | Chạy `winget install Gyan.FFmpeg` trong PowerShell, mở cửa sổ mới rồi thử lại. |
 | `Chưa có API key` | Bấm **Cài đặt** rồi nhập key, hoặc chọn **App AI đã đăng nhập trên máy**. |
-| `Không thấy Claude Code CLI` / `Không thấy Codex CLI` | Cài app tương ứng và đăng nhập, hoặc bấm **Cài đặt** để chọn cách dịch khác. |
+| `Không thấy Claude Code CLI` / `Không thấy Codex CLI` / `Không thấy Antigravity CLI` | Cài app tương ứng và đăng nhập, hoặc bấm **Cài đặt** để chọn cách dịch khác. |
 | Lỗi có chữ `401` hoặc `authentication` | Key sai hoặc đã bị xoá. Tạo key mới rồi chạy lại lệnh `setx` ở bước 3. |
 | Lỗi có chữ `credit` hoặc `billing` | Tài khoản Claude hết tiền. Nạp thêm ở mục Billing, rồi bấm **Dịch tiếp**. |
 | **Tạm dừng: model hết lượt dùng** | Tài khoản AI hết lượt dùng. Phần đã dịch vẫn còn. Xem mục "Hết token thì chạy tiếp" ở Phần 2. |

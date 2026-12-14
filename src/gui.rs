@@ -57,14 +57,15 @@ enum Job {
 struct Settings {
     source: String,
     api: bool,           // false: dùng trực tiếp app AI đã đăng nhập; true: dùng API
-    direct: String,      // claude | codex
+    direct: String,      // claude | codex | antigravity
     model: String,       // model Claude
     codex_model: String, // rỗng: model mặc định của Codex
+    agy_model: String,   // rỗng: model mặc định của Antigravity
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { source: "auto".into(), api: false, direct: "claude".into(), model: MODELS[0].0.into(), codex_model: String::new() }
+        Self { source: "auto".into(), api: false, direct: "claude".into(), model: MODELS[0].0.into(), codex_model: String::new(), agy_model: String::new() }
     }
 }
 
@@ -258,6 +259,7 @@ struct App {
     ffmpeg_ok: bool,
     cli: Option<PathBuf>,
     codex: Option<PathBuf>,
+    agy: Option<PathBuf>,
 }
 
 impl App {
@@ -281,6 +283,7 @@ impl App {
             ffmpeg_ok: crate::ffmpeg_ok(),
             cli: crate::claude_cli(),
             codex: crate::codex_cli(),
+            agy: crate::agy_cli(),
         };
         app.show_settings = app.ffmpeg_ok && app.problem().is_some(); // cách dịch chưa dùng được thì mở sẵn chỗ đổi
         app
@@ -292,6 +295,7 @@ impl App {
         match (st.api, st.direct.as_str()) {
             (true, _) => ("Claude API", !self.api_key.trim().is_empty()),
             (false, "codex") => ("ChatGPT (Codex CLI)", self.codex.is_some()),
+            (false, "antigravity") => ("Gemini (Antigravity CLI)", self.agy.is_some()),
             (false, _) => ("Claude Code", self.cli.is_some()),
         }
     }
@@ -306,6 +310,7 @@ impl App {
             (true, ..) => None,
             (false, true, _) => Some("Chưa nhập API key. Nhập key trong Cài đặt, hoặc chọn cách dịch khác."),
             (false, false, "codex") => Some("Máy chưa cài Codex CLI. Chọn cách dịch khác trong Cài đặt."),
+            (false, false, "antigravity") => Some("Máy chưa cài Antigravity CLI. Chọn cách dịch khác trong Cài đặt."),
             (false, false, _) => Some("Máy chưa cài Claude Code. Chọn cách dịch khác trong Cài đặt."),
         }
     }
@@ -325,14 +330,14 @@ impl App {
             }
         }
         let st = &self.settings;
-        let codex = !st.api && st.direct == "codex";
         let cfg = Config {
             source: st.source.clone(),
             engine: if st.api { "api".into() } else { st.direct.clone() },
-            model: match (codex, st.model.trim()) {
-                (true, _) => st.codex_model.trim().to_string(),
-                (false, "") if st.api => MODELS[0].0.to_string(), // chọn "Model khác" mà để trống
-                (false, m) => m.to_string(),
+            model: match (st.api, st.direct.as_str(), st.model.trim()) {
+                (false, "codex", _) => st.codex_model.trim().to_string(),
+                (false, "antigravity", _) => st.agy_model.trim().to_string(),
+                (true, _, "") => MODELS[0].0.to_string(), // chọn "Model khác" mà để trống
+                (_, _, m) => m.to_string(),
             },
             api_key: Some(self.api_key.trim().to_string()).filter(|k| !k.is_empty()),
         };
@@ -567,6 +572,10 @@ impl App {
                     ui.radio_value(&mut st.direct, "codex".to_string(), "ChatGPT (Codex CLI)");
                     if st.direct == "codex" {
                         ui.indent("codex_model", |ui| ui.add(egui::TextEdit::singleline(&mut st.codex_model).hint_text("model mặc định của Codex").desired_width(f32::INFINITY)));
+                    }
+                    ui.radio_value(&mut st.direct, "antigravity".to_string(), "Gemini (Antigravity CLI)");
+                    if st.direct == "antigravity" {
+                        ui.indent("agy_model", |ui| ui.add(egui::TextEdit::singleline(&mut st.agy_model).hint_text("model mặc định của Antigravity").desired_width(f32::INFINITY)));
                     }
                 });
             }

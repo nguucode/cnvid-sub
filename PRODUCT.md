@@ -28,7 +28,7 @@ The whole pipeline runs from one window on the team member's own Windows machine
 
 - The surface is a native Windows window drawn with egui (Rust), not HTML. `Platform` says `web` only because the schema has no desktop value.
 - Fixed functions: choose a video (browse or drag-and-drop), start a translation, see progress, cancel, get the CSV path, save a copy elsewhere.
-- Settings: where the source lines come from (auto, OCR, speech), and how translation is done (directly through a signed-in Claude Code or Codex CLI, or through the Claude API with a key that is never saved to disk).
+- Settings: where the source lines come from (auto, OCR, speech), and how translation is done (directly through a signed-in Claude Code, Codex CLI or Antigravity CLI, or through the Claude API with a key that is never saved to disk).
 - Readiness the tool can report: ffmpeg present, chosen translation route available.
 - Pipeline steps the tool reports while running: check for burned-in subtitles, read source lines, build glossary, translate (with a line counter), adversarial review, QA.
 - Interface language is Vietnamese. Text shown includes Chinese source lines in the log.

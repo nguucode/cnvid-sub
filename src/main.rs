@@ -5,10 +5,10 @@
 //!     china-sub --setup            tải sẵn mọi model, kiểm ffmpeg và Claude
 //!
 //! Cần `ffmpeg` trong PATH hoặc nằm cạnh exe. Biến môi trường (tuỳ chọn):
-//!     CHINA_SUB_ENGINE    claude | codex: dùng trực tiếp CLI đã đăng nhập (tính vào gói subscription); api: Claude API.
+//!     CHINA_SUB_ENGINE    claude | codex | antigravity: dùng trực tiếp CLI đã đăng nhập (tính vào gói subscription); api: Claude API.
 //!                         Mặc định: api nếu có ANTHROPIC_API_KEY, không thì claude
 //!     ANTHROPIC_API_KEY   key Claude API
-//!     CHINA_SUB_MODEL     model dịch, mặc định claude-opus-5-5 (codex: model mặc định của Codex)
+//!     CHINA_SUB_MODEL     model dịch, mặc định claude-opus-5-5 (codex, antigravity: model mặc định của CLI đó)
 //!     CHINA_SUB_SOURCE    auto | ocr | asr, mặc định auto: video có sub cứng tiếng Trung thì OCR, không thì nghe giọng nói
 
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,7 @@ impl std::error::Error for Quota {}
 // shortcut: chưa thấy tận mắt thông báo hết hạn mức thật của `claude -p` và `codex exec`; lọt lưới thì lỗi vẫn báo "đã lưu", chỉ là hàng chờ chạy tiếp video sau.
 fn is_limit(msg: &str) -> bool {
     let m = msg.to_lowercase();
-    ["http 429", "http 529", "rate limit", "rate_limit", "overloaded", "usage limit", "limit reached", "hit your", "out of usage", "out of extra usage", "credit balance", "spend limit", "quota"]
+    ["http 429", "http 529", "rate limit", "rate_limit", "overloaded", "usage limit", "limit reached", "hit your", "out of usage", "out of extra usage", "credit balance", "spend limit", "quota", "exhausted"]
         .iter()
         .any(|k| m.contains(k))
 }
@@ -92,7 +92,7 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 pub struct Config {
     pub source: String,          // auto | ocr | asr
-    pub engine: String,          // claude | codex: dùng trực tiếp CLI đã đăng nhập; api: Claude API
+    pub engine: String,          // claude | codex | antigravity: dùng trực tiếp CLI đã đăng nhập; api: Claude API
     pub model: String,           // model dịch; rỗng thì CLI tự chọn
     pub api_key: Option<String>, // chỉ dùng khi engine = api
 }
@@ -101,7 +101,7 @@ impl Config {
     fn from_env() -> Self {
         let api_key = std::env::var("ANTHROPIC_API_KEY").ok().filter(|k| !k.is_empty());
         let engine = std::env::var("CHINA_SUB_ENGINE").unwrap_or_else(|_| if api_key.is_some() { "api" } else { "claude" }.into());
-        let default_model = if engine == "codex" { "" } else { "claude-opus-5-5" };
+        let default_model = if matches!(engine.as_str(), "codex" | "antigravity") { "" } else { "claude-opus-5-5" };
         Self {
             source: std::env::var("CHINA_SUB_SOURCE").unwrap_or_else(|_| "auto".into()),
             model: std::env::var("CHINA_SUB_MODEL").unwrap_or_else(|_| default_model.into()),
@@ -450,6 +450,32 @@ pub fn codex_cli() -> Option<PathBuf> {
     find_exe(if cfg!(windows) { &["codex.exe", "codex.cmd"] } else { &["codex"] }, None)
 }
 
+const NO_AGY: &str = "Không thấy Antigravity CLI (agy). Cài theo antigravity.google rồi chạy `agy login`.";
+
+/// Antigravity CLI của Google (đăng nhập bằng tài khoản Google). Bộ cài trên Windows đặt agy.exe ở %LOCALAPPDATA%\agy\bin.
+pub fn agy_cli() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("agy").join("bin"));
+    find_exe(&[if cfg!(windows) { "agy.exe" } else { "agy" }], local)
+}
+
+/// Lấy câu trả lời từ output stream-json của agy: sự kiện `result` cuối cùng, ưu tiên `structured_output`.
+fn agy_answer(stdout: &str) -> Result<Value, String> {
+    let result = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["event"] == "result")
+        .last()
+        .map(|v| v["result"].clone())
+        .ok_or("agy không trả kết quả")?;
+    if result["status"] != "SUCCESS" {
+        return Err(format!("{} {}", result["status"].as_str().unwrap_or(""), result["error"].as_str().unwrap_or("")));
+    }
+    match &result["structured_output"] {
+        Value::Null => serde_json::from_str(result["response"].as_str().unwrap_or("")).map_err(|e| format!("agy trả lời không phải JSON: {e}")),
+        v => Ok(v.clone()),
+    }
+}
+
 /// Ghi prompt vào stdin, chờ process xong (bấm Cancel thì kill). Trả (thành công, stdout, stderr).
 fn finish(mut child: std::process::Child, input: &str) -> Res<(bool, Vec<u8>, Vec<u8>)> {
     // Đọc stdout/stderr ở luồng riêng để vừa chờ vừa kiểm nút Cancel mà không nghẽn pipe.
@@ -490,6 +516,7 @@ impl Claude {
             ("api", Some(key)) => self.ask_api(key, user, schema),
             ("api", None) => Err("Chưa có API key.".into()),
             ("codex", _) => self.ask_codex(user, schema),
+            ("antigravity", _) => self.ask_agy(user, schema),
             _ => self.ask_cli(user, schema),
         };
         out.map_err(|e| {
@@ -590,6 +617,48 @@ impl Claude {
         }
         let _ = std::fs::remove_dir_all(&tmp);
         Err(format!("codex exec lỗi: {last}. Nếu chưa đăng nhập, chạy `codex login`.").into())
+    }
+
+    /// Qua `agy` chế độ headless (Antigravity CLI đã đăng nhập bằng tài khoản Google), không cần API key.
+    // shortcut: viết theo antigravity.google/docs/cli/headless, chưa chạy thử với agy thật; lần chạy đầu mà lệch thì sửa cờ ở đây và agy_answer.
+    fn ask_agy(&self, user: &str, schema: &Value) -> Res<Value> {
+        let cli = agy_cli().ok_or(NO_AGY)?;
+        // cwd trống + mode plan: agy là agent lập trình, ở đây chỉ cần nó trả lời.
+        let tmp = std::env::temp_dir().join(format!("china-sub-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp)?;
+        let schema_file = tmp.join("schema.json");
+        std::fs::write(&schema_file, schema.to_string())?;
+        // Prompt đi qua stdin dạng stream-json: để trên dòng lệnh thì vượt giới hạn 32K ký tự của Windows. agy không có cờ system prompt nên ghép vào đầu.
+        let input = json!({"event": "user", "message": {"content": format!("{}\n\n---\n\n{user}", self.system)}}).to_string() + "\n";
+        let mut last = String::new();
+        for attempt in 1..=3 {
+            let mut cmd = command(&cli);
+            cmd.args(["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--disable-slash-commands", "--json-schema"]).arg(&schema_file);
+            if !self.model.is_empty() {
+                cmd.args(["--model", &self.model]);
+            }
+            let child = cmd.current_dir(&tmp).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+            let (_, stdout, stderr) = finish(child, &input).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&tmp);
+            })?;
+            match agy_answer(&String::from_utf8_lossy(&stdout)) {
+                Ok(v) => {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Ok(v);
+                }
+                Err(e) => {
+                    let err = String::from_utf8_lossy(&stderr);
+                    let tail = err.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" | ");
+                    last = format!("{e} | {tail}").chars().take(300).collect();
+                }
+            }
+            if is_limit(&last) {
+                break; // hết hạn mức thì thử lại ngay cũng vô ích
+            }
+            log!("  agy lỗi, thử lại ({attempt}/3): {last}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        Err(format!("agy lỗi: {last}. Nếu chưa đăng nhập, chạy `agy login`.").into())
     }
 
     /// Qua `claude -p` (Claude Code đã đăng nhập), không cần API key.
@@ -912,6 +981,8 @@ pub fn run(video: &Path, cfg: &Config) -> Res<PathBuf> {
         "api" => {}
         "codex" if codex_cli().is_none() => return Err("Không thấy Codex CLI. Cài bằng `npm i -g @openai/codex` rồi chạy `codex login`.".into()),
         "codex" => {}
+        "antigravity" if agy_cli().is_none() => return Err(NO_AGY.into()),
+        "antigravity" => {}
         _ if claude_cli().is_none() => return Err("Không thấy Claude Code CLI. Cài Claude Code rồi đăng nhập bằng /login.".into()),
         _ => {}
     }
@@ -1000,6 +1071,7 @@ fn setup() -> Res<()> {
     let ffmpeg_ok = ffmpeg_ok();
     log!("ffmpeg: {}", if ffmpeg_ok { "có" } else { "THIẾU. Cài bằng lệnh: winget install Gyan.FFmpeg" });
     log!("ChatGPT (Codex CLI, tuỳ chọn): {}", if codex_cli().is_some() { "có" } else { "không có" });
+    log!("Gemini (Antigravity CLI, tuỳ chọn): {}", if agy_cli().is_some() { "có" } else { "không có" });
     let has_key = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.is_empty());
     log!(
         "Claude: {}",
@@ -1094,6 +1166,17 @@ mod tests {
 
     fn row(id: u32, start: f64, end: f64, vi: &str) -> Row {
         Row { id, start, end, zh: "你好".into(), vi: vi.into(), note: String::new() }
+    }
+
+    #[test]
+    fn agy_stream() {
+        let ok = "{\"event\":\"init\"}\nrác\n{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"a\\\":1}\\n\",\"structured_output\":{\"a\":1}}}\n";
+        assert_eq!(agy_answer(ok).unwrap(), json!({"a": 1}));
+        let no_struct = "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"a\\\":2}\\n\"}}";
+        assert_eq!(agy_answer(no_struct).unwrap(), json!({"a": 2}));
+        let err = "{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"response\":\"\",\"error\":\"quota exceeded\"}}";
+        assert!(is_limit(&agy_answer(err).unwrap_err()));
+        assert!(agy_answer("").is_err());
     }
 
     #[test]
