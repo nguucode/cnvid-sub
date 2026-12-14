@@ -20,6 +20,7 @@ const DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x92);
 const ERR: Color32 = Color32::from_rgb(0xff, 0x7a, 0x6b);
 
 const MODELS: [(&str, &str); 2] = [("claude-opus-5-5", "Opus 5.5 (dịch tốt nhất)"), ("claude-sonnet-5-5", "Sonnet 5.5 (rẻ hơn)")];
+const VIDEO_EXT: [&str; 8] = ["mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v"];
 const SOURCES: [(&str, &str); 3] = [("auto", "Tự nhận diện"), ("ocr", "Đọc sub cứng trên hình"), ("asr", "Nghe giọng nói")];
 
 /// Các bước của pipeline, theo số n trong dòng log "[n/4]".
@@ -75,18 +76,25 @@ struct Run {
     lines: Option<(u32, u32)>, // đã dịch / tổng số dòng
     detail: String,
     stopped_at: Option<f32>, // tiến độ lúc dừng, khi lượt chạy bị huỷ hoặc lỗi
+    cached: bool,            // bước đọc lời gốc dùng lại kết quả lần trước
 }
 
 impl Run {
     fn new() -> Self {
         let now = Instant::now();
-        Self { started: now, ended: None, step: None, step_started: now, took: [None; 5], lines: None, detail: String::new(), stopped_at: None }
+        Self { started: now, ended: None, step: None, step_started: now, took: [None; 5], lines: None, detail: String::new(), stopped_at: None, cached: false }
     }
 
     fn log(&mut self, line: &str) {
         let line = line.trim();
+        let line = line.strip_prefix("-> ").unwrap_or(line);
         if let Some(n) = step_of(line) {
             self.close_step();
+            self.cached |= line.contains("Dùng lời gốc đã có");
+            // "[3/4] Dịch 960 dòng bằng ...": biết tổng số dòng ngay từ đầu bước dịch.
+            if let Some(total) = line.split_once("Dịch ").and_then(|(_, rest)| rest.split(' ').next()?.parse().ok()) {
+                self.lines = Some((0, total));
+            }
             (self.step, self.step_started, self.detail) = (Some(n), Instant::now(), String::new());
         } else if let Some(pair) = line_count(line) {
             self.lines = Some(pair);
@@ -122,7 +130,6 @@ impl Run {
         let Some(s) = self.step else { return 0.0 };
         let inner = match self.lines {
             Some((done, total)) if s == 3 && total > 0 => done as f32 / total as f32,
-            _ if s == 3 => 0.0,
             _ => crate::PART.load(Ordering::Relaxed) as f32 / 1000.0,
         };
         STEP_START[s] + (STEP_START[s + 1] - STEP_START[s]) * inner
@@ -158,19 +165,24 @@ enum Kind {
 }
 
 fn button(ui: &mut egui::Ui, text: &str, kind: Kind, enabled: bool) -> egui::Response {
-    ui.scope(|ui| {
+    // Id theo nhãn và trả focus sau khi bấm: nếu không, focus của "Dịch" rơi sang "Huỷ" hiện ra ở cùng chỗ và phím Enter sẽ huỷ lượt chạy.
+    ui.push_id(text, |ui| {
         let w = &mut ui.visuals_mut().widgets;
         let (fills, stroke, fg) = match kind {
-            Kind::Primary => ([YELLOW, Color32::from_rgb(0xff, 0xe0, 0x66), Color32::from_rgb(0xe0, 0xb6, 0x0c)], Stroke::NONE, [BG; 3]),
-            Kind::Outline => ([Color32::TRANSPARENT, RAISED, FRAME], Stroke::new(1.5, TEXT), [TEXT; 3]),
-            Kind::Quiet => ([Color32::TRANSPARENT, RAISED, FRAME], Stroke::new(1.0, RULE), [MUTED, TEXT, TEXT]),
+            Kind::Primary => ([YELLOW, Color32::from_rgb(0xff, 0xe0, 0x66), YELLOW], Stroke::NONE, [BG; 3]),
+            Kind::Outline => ([Color32::TRANSPARENT, RAISED, RAISED], Stroke::new(1.5, TEXT), [TEXT; 3]),
+            Kind::Quiet => ([Color32::TRANSPARENT, RAISED, RAISED], Stroke::new(1.0, RULE), [MUTED, TEXT, TEXT]),
         };
         for (i, v) in [&mut w.inactive, &mut w.hovered, &mut w.active].into_iter().enumerate() {
             (v.weak_bg_fill, v.bg_fill, v.bg_stroke, v.fg_stroke, v.expansion) = (fills[i], fills[i], stroke, Stroke::new(1.0, fg[i]), 0.0);
         }
-        w.active.bg_stroke = Stroke::new(2.0, TEXT); // egui vẽ nút đang có focus bàn phím bằng trạng thái này
+        (w.active.bg_stroke, w.active.expansion) = (Stroke::new(2.0, TEXT), 3.0); // vòng focus bàn phím: egui vẽ nút đang focus bằng trạng thái này
         let label = RichText::new(text).font(FontId::new(15.0, semibold()));
-        ui.add_enabled(enabled, egui::Button::new(label).min_size(vec2(0.0, 40.0)))
+        let resp = ui.add_enabled(enabled, egui::Button::new(label).min_size(vec2(0.0, 40.0)));
+        if resp.clicked() {
+            resp.surrender_focus();
+        }
+        resp
     })
     .inner
 }
@@ -179,6 +191,19 @@ fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(18.0);
     ui.label(RichText::new(text).font(FontId::new(12.5, semibold())).color(MUTED));
     ui.add_space(2.0);
+}
+
+/// Vẽ chuỗi căn phải, mỗi chữ số trong một ô rộng bằng số 0: Barlow có số rộng hẹp khác nhau nên đồng hồ sẽ giật mỗi giây nếu vẽ thường.
+fn tabular(p: &egui::Painter, right_top: egui::Pos2, text: &str, font: FontId, color: Color32) -> f32 {
+    let cell = p.layout_no_wrap("0".into(), font.clone(), color).size().x;
+    let mut x = right_top.x;
+    for ch in text.chars().rev() {
+        let g = p.layout_no_wrap(ch.to_string(), font.clone(), color);
+        let w = if ch.is_ascii_digit() { cell } else { g.size().x };
+        x -= w;
+        p.galley(pos2(x + (w - g.size().x) / 2.0, right_top.y), g, color);
+    }
+    x
 }
 
 /// Chữ phụ đề: căn giữa quanh `top_center`, viền đen như phụ đề trên phim.
@@ -203,7 +228,11 @@ struct App {
     rx: Option<Receiver<Msg>>,
     phase: Phase,
     run: Run,
-    note: String, // kết quả của Lưu bản sao
+    note: String,     // kết quả của Lưu bản sao
+    rejected: String, // lý do không nhận file vừa thả vào
+    stopping: bool,   // đã bấm huỷ, đang chờ pipeline dừng
+    confirm_cancel: Option<Instant>,
+    title: String,
     ffmpeg_ok: bool,
     cli: Option<PathBuf>,
     codex: Option<PathBuf>,
@@ -222,11 +251,15 @@ impl App {
             phase: Phase::Idle,
             run: Run::new(),
             note: String::new(),
+            rejected: String::new(),
+            stopping: false,
+            confirm_cancel: None,
+            title: String::new(),
             ffmpeg_ok: crate::ffmpeg_ok(),
             cli: crate::claude_cli(),
             codex: crate::codex_cli(),
         };
-        app.show_settings = app.problem().is_some(); // máy chưa đủ đồ thì mở sẵn chỗ sửa
+        app.show_settings = app.ffmpeg_ok && app.problem().is_some(); // cách dịch chưa dùng được thì mở sẵn chỗ đổi
         app
     }
 
@@ -244,13 +277,13 @@ impl App {
     fn problem(&self) -> Option<&'static str> {
         let st = &self.settings;
         if !self.ffmpeg_ok {
-            return Some("Thiếu ffmpeg. Chạy lại lệnh cài china-sub để cài ffmpeg.");
+            return Some("Máy thiếu ffmpeg. Đóng app, chạy lại lệnh cài china-sub trong file hướng dẫn, rồi mở lại.");
         }
         match (self.route().1, st.api, st.direct.as_str()) {
             (true, ..) => None,
-            (false, true, _) => Some("Chưa nhập API key. Mở Cài đặt để nhập, hoặc chọn cách dịch khác."),
-            (false, false, "codex") => Some("Máy chưa cài Codex CLI. Mở Cài đặt để chọn cách dịch khác."),
-            (false, false, _) => Some("Máy chưa cài Claude Code. Mở Cài đặt để chọn cách dịch khác."),
+            (false, true, _) => Some("Chưa nhập API key. Nhập key trong Cài đặt, hoặc chọn cách dịch khác."),
+            (false, false, "codex") => Some("Máy chưa cài Codex CLI. Chọn cách dịch khác trong Cài đặt."),
+            (false, false, _) => Some("Máy chưa cài Claude Code. Chọn cách dịch khác trong Cài đặt."),
         }
     }
 
@@ -259,14 +292,24 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
-        let (tx, rx) = channel();
         let video = PathBuf::from(self.video.trim().trim_matches('"'));
+        if !video.is_file() {
+            self.phase = Phase::Failed("Không thấy file video này nữa (đã bị xoá, đổi tên, hoặc ổ đĩa chưa cắm). Bấm Chọn video để chọn lại.".into());
+            self.run = Run::new();
+            self.run.finish(false);
+            return;
+        }
+        let (tx, rx) = channel();
         let st = &self.settings;
         let codex = !st.api && st.direct == "codex";
         let cfg = Config {
             source: st.source.clone(),
             engine: if st.api { "api".into() } else { st.direct.clone() },
-            model: if codex { &st.codex_model } else { &st.model }.trim().to_string(),
+            model: match (codex, st.model.trim()) {
+                (true, _) => st.codex_model.trim().to_string(),
+                (false, "") if st.api => MODELS[0].0.to_string(), // chọn "Model khác" mà để trống
+                (false, m) => m.to_string(),
+            },
             api_key: Some(self.api_key.trim().to_string()).filter(|k| !k.is_empty()),
         };
         CANCEL.store(false, Ordering::Relaxed);
@@ -282,10 +325,12 @@ impl App {
             ctx.request_repaint();
         });
         (self.rx, self.phase, self.run, self.note) = (Some(rx), Phase::Running, Run::new(), String::new());
+        (self.stopping, self.confirm_cancel, self.rejected) = (false, None, String::new());
     }
 
-    fn poll(&mut self) {
-        let Some(rx) = &self.rx else { return };
+    /// Trả về true đúng lúc lượt chạy vừa kết thúc.
+    fn poll(&mut self) -> bool {
+        let Some(rx) = &self.rx else { return false };
         let mut end = None;
         for msg in rx.try_iter() {
             match msg {
@@ -298,18 +343,36 @@ impl App {
             self.rx = None;
             self.phase = match result {
                 Ok(path) => Phase::Done(path),
-                Err(e) => Phase::Failed(e),
+                Err(e) if e == "Đã huỷ." => Phase::Failed(e),
+                Err(e) => {
+                    // Lỗi của ffmpeg hay của CLI có thể dài cả trang: khung hình chỉ hiện dòng đầu, toàn bộ nằm trong file.
+                    let log = std::env::temp_dir().join("china-sub-loi.txt");
+                    let first: String = e.lines().next().unwrap_or_default().chars().take(160).collect();
+                    Phase::Failed(match std::fs::write(&log, &e) {
+                        _ if first == e => first,
+                        Ok(()) => format!("{first}\nToàn bộ lỗi nằm trong file {}", log.display()),
+                        Err(_) => first,
+                    })
+                }
             };
+            return true;
         }
+        false
     }
 
     fn browse(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v"]).add_filter("Mọi file", &["*"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_file() {
             self.set_video(p);
         }
     }
 
     fn set_video(&mut self, p: PathBuf) {
+        let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        if !VIDEO_EXT.contains(&ext.as_str()) {
+            self.rejected = format!("{} không phải file video. Thả file mp4, mkv, mov, avi, webm, flv, ts hoặc m4v.", p.file_name().unwrap_or_default().to_string_lossy());
+            return;
+        }
+        self.rejected.clear();
         (self.video, self.phase, self.run, self.note) = (p.display().to_string(), Phase::Idle, Run::new(), String::new());
     }
 
@@ -330,14 +393,18 @@ impl App {
             ui.label(RichText::new("CHINA-SUB").font(FontId::new(14.0, semibold())).color(TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (name, ok) = self.route();
-                let dot = |ui: &mut egui::Ui, ok: bool, text: String| {
+                // Chỉ nói điều app biết chắc (đã cài, đã có key), và chỉ lên màu khi có thứ cần xử lý.
+                let item = |ui: &mut egui::Ui, ok: bool, text: String| {
                     ui.label(RichText::new(text).size(13.0).color(if ok { MUTED } else { ERR }));
-                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.0, if ok { Color32::from_rgb(0x4c, 0xc3, 0x8a) } else { ERR });
-                    ui.add_space(8.0);
+                    if !ok {
+                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, ERR);
+                    }
+                    ui.add_space(10.0);
                 };
-                dot(ui, ok, format!("{name} {}", if ok { "sẵn sàng" } else { "chưa dùng được" }));
-                dot(ui, self.ffmpeg_ok, format!("ffmpeg {}", if self.ffmpeg_ok { "sẵn sàng" } else { "thiếu" }));
+                let state = if !ok { "chưa dùng được" } else if self.settings.api { "đã có key" } else { "đã cài" };
+                item(ui, ok, format!("{name} {state}"));
+                item(ui, self.ffmpeg_ok, format!("ffmpeg {}", if self.ffmpeg_ok { "đã cài" } else { "thiếu" }));
             });
         });
     }
@@ -349,9 +416,17 @@ impl App {
                 let ready = self.problem().is_none();
                 match self.phase {
                     Phase::Running => {
-                        if button(ui, "Huỷ", Kind::Outline, true).clicked() {
-                            CANCEL.store(true, Ordering::Relaxed);
-                            self.run.detail = "Đang dừng lại...".into();
+                        // Huỷ phải bấm hai lần: một lượt chạy dài không nên mất vì một cú bấm nhầm.
+                        let armed = self.confirm_cancel.is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+                        if self.stopping {
+                            button(ui, "Đang dừng…", Kind::Outline, false);
+                        } else if armed {
+                            if button(ui, "Bấm lần nữa để huỷ", Kind::Outline, true).clicked() {
+                                CANCEL.store(true, Ordering::Relaxed);
+                                self.stopping = true;
+                            }
+                        } else if button(ui, "Huỷ", Kind::Outline, true).clicked() {
+                            self.confirm_cancel = Some(Instant::now());
                         }
                     }
                     Phase::Done(_) => {
@@ -401,6 +476,9 @@ impl App {
         if running {
             ui.label(RichText::new("Đang dịch nên chưa đổi được. Cài đặt mới áp dụng cho lượt sau.").size(13.0).color(MUTED));
         }
+        if let Some(problem) = self.problem() {
+            ui.label(RichText::new(problem).color(ERR));
+        }
         ui.add_enabled_ui(!running, |ui| {
             section(ui, "NGUỒN LỜI GỐC");
             for (value, label) in SOURCES {
@@ -413,7 +491,13 @@ impl App {
                 for (value, label) in MODELS {
                     ui.radio_value(model, value.to_string(), label);
                 }
-                ui.add(egui::TextEdit::singleline(model).hint_text("id model khác").desired_width(f32::INFINITY));
+                let other = !MODELS.iter().any(|m| m.0 == model.as_str());
+                if ui.radio(other, "Model khác").clicked() && !other {
+                    model.clear();
+                }
+                if other {
+                    ui.add(egui::TextEdit::singleline(model).hint_text("id model, ví dụ claude-haiku-5-5").desired_width(f32::INFINITY));
+                }
             };
             ui.radio_value(&mut st.api, false, "App AI đã đăng nhập trên máy");
             if !st.api {
@@ -438,10 +522,6 @@ impl App {
                 });
             }
         });
-        if let Some(problem) = self.problem() {
-            section(ui, "CẦN XỬ LÝ");
-            ui.label(RichText::new(problem).color(ERR));
-        }
     }
 
     /// Khung hình: danh sách bước, phần trăm, dòng phụ đề báo trạng thái, vạch tiến độ ở mép dưới.
@@ -464,6 +544,8 @@ impl App {
                 let here = run.step == Some(i) && run.took[i].is_none();
                 let (current, stopped) = (here && run.ended.is_none() && !idle, here && run.ended.is_some());
                 let done = run.took[i].is_some();
+                // Bước không chạy: pipeline đã đi qua nó, hoặc người dùng đã chọn sẵn nguồn lời gốc nên không cần kiểm tra.
+                let skipped = !done && (run.step.is_some_and(|s| i < s) || (i == 0 && idle && self.settings.source != "auto"));
                 let c = pos2(r.left() + 30.0, y);
                 match (current, stopped, done) {
                     (true, ..) => p.circle_filled(c, 4.5, YELLOW),
@@ -475,6 +557,7 @@ impl App {
                     (true, ..) => format!("{name} · {}", clock(run.step_started.elapsed())),
                     (_, true, _) => format!("{name} · dừng ở đây"),
                     (.., Some(d)) => format!("{name} · {}", clock(d)),
+                    _ if skipped => format!("{name} · bỏ qua"),
                     _ => name.to_string(),
                 };
                 let current = current || stopped;
@@ -491,45 +574,64 @@ impl App {
         if !idle {
             let size = if narrow { 52.0 } else { 76.0 };
             let right = r.right() - 28.0;
-            let sign = p.text(pos2(right, r.top() + 18.0 + size * 0.78), Align2::RIGHT_BOTTOM, "%", FontId::new(size * 0.36, black()), TEXT);
-            p.text(pos2(sign.left() - 3.0, r.top() + 18.0), Align2::RIGHT_TOP, format!("{:.0}", frac * 100.0), FontId::new(size, black()), TEXT);
+            // Dấu % ngồi trên cùng đường chân chữ với con số: đường chân nằm ở 0,83 chiều cao dòng của Barlow.
+            let (big, small) = (FontId::new(size, black()), FontId::new(size * 0.36, black()));
+            let height = |f: &FontId| p.layout_no_wrap("0".into(), f.clone(), TEXT).size().y;
+            let sign = p.text(pos2(right, r.top() + 18.0 + 0.83 * (height(&big) - height(&small))), Align2::RIGHT_TOP, "%", small, TEXT);
+            p.text(pos2(sign.left() - 3.0, r.top() + 18.0), Align2::RIGHT_TOP, format!("{:.0}", frac * 100.0), big, TEXT);
             let label = if run.ended.is_some() { "Tổng thời gian" } else { "Đã chạy" };
-            p.text(pos2(right, r.top() + 22.0 + size), Align2::RIGHT_TOP, format!("{label} {}", clock(run.elapsed())), FontId::proportional(14.0), MUTED);
+            let left = tabular(&p, pos2(right, r.top() + 22.0 + size), &clock(run.elapsed()), FontId::proportional(14.0), MUTED);
+            p.text(pos2(left - 5.0, r.top() + 22.0 + size), Align2::RIGHT_TOP, label, FontId::proportional(14.0), MUTED);
         }
 
         // Dòng phụ đề: trạng thái hiện tại, và một dòng chi tiết bên dưới.
         let (line, detail, color) = match &self.phase {
-            Phase::Idle if dropping => ("Thả video vào đây".to_string(), String::new(), YELLOW),
-            Phase::Idle if !has_video => ("Kéo video thả vào đây".to_string(), "hoặc bấm Chọn video ở góc dưới".to_string(), YELLOW),
+            _ if dropping => ("Thả video vào đây".to_string(), String::new(), YELLOW),
+            Phase::Idle | Phase::Done(_) | Phase::Failed(_) if !self.rejected.is_empty() => ("Không nhận file này".to_string(), self.rejected.clone(), ERR),
             Phase::Idle => match self.problem() {
                 Some(problem) => ("Chưa dịch được".to_string(), problem.to_string(), ERR),
+                None if !has_video => ("Kéo video thả vào đây".to_string(), "hoặc bấm Chọn video ở góc dưới".to_string(), YELLOW),
                 None => ("Sẵn sàng dịch".to_string(), "Video dài có thể chạy vài chục phút. Cứ để cửa sổ này mở.".to_string(), YELLOW),
             },
+            Phase::Running if self.stopping => ("Đang dừng lại".to_string(), "Chờ bước đang chạy dừng hẳn.".to_string(), YELLOW),
             Phase::Running => {
                 let line = match (run.step, run.lines) {
-                    (Some(3), Some((done, total))) => format!("Đang dịch dòng {done} trên {total}"),
+                    (Some(3), Some((done, total))) => format!("Đã dịch {done} trên {total} dòng"),
+                    (Some(1), _) if run.cached => "Dùng lại lời gốc đã đọc lần trước".to_string(),
                     (Some(s), _) => DOING[s].to_string(),
                     (None, _) => "Đang bắt đầu".to_string(),
                 };
-                (line, run.detail.clone(), YELLOW)
+                // Bước gọi model không có gì để kể từng giây, nên dòng dưới luôn có ít nhất vị trí trong quy trình.
+                let detail = match run.step {
+                    _ if !run.detail.is_empty() => run.detail.clone(),
+                    Some(s) => format!("Bước {} trên {}", s + 1, STEPS.len()),
+                    None => String::new(),
+                };
+                (line, detail, YELLOW)
             }
             Phase::Done(path) => {
                 let detail = if self.note.is_empty() { format!("{}\n{}", run.detail, path.display()) } else { self.note.clone() };
-                ("Đã dịch xong".to_string(), detail, YELLOW)
+                let flagged = run.detail.contains("lỗi CRITICAL/HIGH, xem");
+                (if flagged { "Đã dịch xong, có dòng cần xem lại" } else { "Đã dịch xong" }.to_string(), detail, YELLOW)
             }
-            Phase::Failed(e) if e == "Đã huỷ." => ("Đã huỷ".to_string(), "Lời gốc đã đọc xong thì được giữ lại; bấm Dịch lại để chạy tiếp từ đó.".to_string(), YELLOW),
+            Phase::Failed(e) if e == "Đã huỷ." => {
+                let kept = if run.took[1].is_some() { "Lời gốc đã đọc xong và được giữ lại. Bấm Dịch lại thì không phải đọc lại." } else { "Chưa có gì được lưu. Bấm Dịch lại để chạy từ đầu." };
+                ("Đã huỷ".to_string(), kept.to_string(), YELLOW)
+            }
             Phase::Failed(e) => ("Không dịch được".to_string(), e.clone(), ERR),
         };
         let width = r.width() - 64.0;
         let size = if narrow { 26.0 } else { 34.0 };
         let detail_job = |c: Color32| {
             let mut job = egui::text::LayoutJob::simple(detail.clone(), FontId::new(16.0, semibold()), c, width);
-            job.halign = Align::Center;
+            (job.halign, job.wrap.max_rows) = (Align::Center, 4);
             p.layout_job(job)
         };
-        let detail_h = if detail.is_empty() { 0.0 } else { detail_job(TEXT).size().y + 8.0 };
+        // Dòng vàng đứng yên một chỗ qua mọi trạng thái: luôn chừa sẵn hai dòng chi tiết bên dưới, dù có hay không.
+        let two_rows = p.layout_no_wrap("0\n0".into(), FontId::new(16.0, semibold()), TEXT).size().y;
+        let detail_h = detail_job(TEXT).size().y.max(two_rows) + 8.0;
         let line_h = p.layout(line.clone(), FontId::new(size, black()), YELLOW, width).size().y;
-        let top = (r.bottom() - 46.0 - detail_h - line_h).max(r.top() + 20.0);
+        let top = (r.bottom() - 30.0 - detail_h - line_h).max(r.top() + 20.0);
         subtitle(&p, pos2(r.center().x, top), &line, size, color, width);
         if !detail.is_empty() {
             let at = pos2(r.center().x, top + line_h + 8.0);
@@ -550,7 +652,21 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.poll();
+        if self.poll() {
+            // Người dùng đang làm việc khác: nháy nút trên thanh tác vụ khi xong hoặc lỗi.
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        let title = match &self.phase {
+            Phase::Idle => "china-sub".to_string(),
+            Phase::Running => format!("{:.0}% · china-sub", self.run.fraction() * 100.0),
+            Phase::Done(_) => "Xong · china-sub".to_string(),
+            Phase::Failed(e) if e == "Đã huỷ." => "Đã huỷ · china-sub".to_string(),
+            Phase::Failed(_) => "Lỗi · china-sub".to_string(),
+        };
+        if title != self.title {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
         if self.running() {
             ui.ctx().request_repaint_after(Duration::from_millis(500)); // đồng hồ "Đã chạy"
         } else if let Some(p) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
@@ -561,7 +677,7 @@ impl eframe::App for App {
         egui::Panel::bottom("controls").exact_size(84.0).show_separator_line(false).frame(bar(BG)).show(ui, |ui| self.control_bar(ui));
         if self.show_settings {
             egui::Panel::right("settings").exact_size(300.0).resizable(false).frame(bar(PANEL)).show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.settings_panel(ui));
+                egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| self.settings_panel(ui));
             });
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG)).show(ui, |ui| self.screen(ui));
@@ -598,6 +714,7 @@ fn theme(ctx: &egui::Context) {
         style.spacing.interact_size.y = 30.0;
         style.spacing.icon_width = 18.0;
         style.spacing.indent = 22.0;
+        style.spacing.scroll = egui::style::ScrollStyle::solid(); // thanh cuộn luôn thấy được, để biết Cài đặt còn nội dung bên dưới
 
         let v = &mut style.visuals;
         *v = egui::Visuals::dark();
@@ -635,6 +752,7 @@ mod tests {
         run.log("  00:00:01.000 今天天气真好");
         assert_eq!((run.step, run.detail.as_str()), (Some(1), "00:00:01.000 今天天气真好"));
         run.log("[3/4] Dịch 4 dòng bằng claude-opus-5-5 (claude)");
+        assert_eq!(run.lines, Some((0, 4)));
         run.log("  2/4");
         assert!(run.took[1].is_some() && run.detail.is_empty());
         assert_eq!(run.lines, Some((2, 4)));
@@ -643,6 +761,8 @@ mod tests {
         crate::PART.store(500, Ordering::Relaxed);
         assert!((run.fraction() - 0.935).abs() < 1e-4);
         assert_eq!(step_of("[9/4] x"), None);
+        run.log("-> có sub cứng");
+        assert_eq!(run.detail, "có sub cứng");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
     }
 }
