@@ -33,8 +33,16 @@ Gemini không có trong mục dùng trực tiếp: từ 18/06/2026 Google chuy�
 
 ## Dùng
 
-- **Giao diện cửa sổ:** mở `china-sub` trong Start Menu (hoặc chạy `china-sub` không tham số). Kéo video thả vào cửa sổ hoặc bấm **Chọn video…**, rồi bấm **Dịch**. Trong lúc chạy, khung hình hiện bước đang làm bằng một dòng chữ vàng lớn, phần trăm, thời gian đã chạy và danh sách các bước; **Huỷ** để dừng. Xong thì đường dẫn CSV hiện trong khung, **Lưu bản sao…** lưu thêm một bản ở chỗ khác. **Cài đặt** mở cột chọn nguồn lời gốc và cách dịch (API key không lưu ra đĩa).
-- **Dòng lệnh:** `china-sub "D:\video\abc.mp4"`, nhận nhiều video một lúc. Kéo video thả lên `china-sub.exe` cũng chạy theo kiểu này.
+- **Giao diện cửa sổ:** mở `china-sub` trong Start Menu (hoặc chạy `china-sub` không tham số). Kéo video thả vào cửa sổ hoặc bấm **Chọn video…**, rồi bấm **Dịch**. Chọn hoặc thả nhiều video một lúc thì tool xếp thành hàng chờ và dịch lần lượt từng video; khung hình hiện thêm danh sách video với trạng thái của từng cái (chờ, đang chạy, xong kèm đường dẫn CSV, lỗi kèm lý do) và vị trí kiểu "Video 2 trên 5". Trong lúc chạy, khung hình hiện bước đang làm bằng một dòng chữ vàng lớn, phần trăm, thời gian đã chạy và danh sách các bước; **Huỷ** để dừng. Xong thì đường dẫn CSV hiện trong khung, **Lưu bản sao…** lưu thêm một bản ở chỗ khác. **Cài đặt** mở cột chọn nguồn lời gốc và cách dịch (API key không lưu ra đĩa).
+- **Dòng lệnh:** `china-sub "D:\video\abc.mp4"`, nhận nhiều video một lúc và dịch lần lượt. Kéo video thả lên `china-sub.exe` cũng chạy theo kiểu này.
+
+### Hết token giữa chừng thì chạy tiếp
+
+Sau glossary, sau mỗi lô dịch và mỗi lô soát, tool ghi tiến độ vào `<video>.vi.json` cạnh video. Lượt chạy dừng giữa chừng (bấm Huỷ, mất mạng, tắt máy, model hết lượt dùng) thì chạy lại đúng video đó sẽ dùng lại glossary và bỏ qua các lô đã xong, nên không lô nào bị tính tiền hai lần. File này tự xoá khi CSV đã ghi xong, và bị bỏ qua nếu lời gốc của video đã khác đi.
+
+Khi model báo hết lượt dùng (hết hạn mức gói thuê bao, rate limit hay quá tải của API, hết tiền), tool dừng cả hàng chờ với thông báo "Tạm dừng: model hết lượt dùng"; các video còn lại vẫn ở trạng thái chờ. Đợi hạn mức hồi lại, hoặc đổi cách dịch trong Cài đặt, rồi bấm **Dịch tiếp**. Video lỗi vì lý do khác (file hỏng) thì bị đánh dấu lỗi và tool chạy tiếp video sau. Ở dòng lệnh, tool in sẵn lệnh để chạy tiếp các video còn lại.
+
+Tool nhận ra lỗi hết lượt dùng qua mã lỗi của Claude API và qua câu chữ trong thông báo của Claude Code / Codex CLI. Câu chữ của hai CLI chưa được kiểm bằng một lần hết hạn mức thật; nếu tool không nhận ra thì tiến độ vẫn được lưu, chỉ khác là hàng chờ chạy tiếp sang video sau (và cũng sẽ lỗi), bấm **Dịch tiếp** sau đó vẫn chạy tiếp bình thường.
 
 Hướng dẫn từng bước cho người không rành máy tính, kể cả cách xử lý lỗi: [HUONG-DAN.md](HUONG-DAN.md).
 
@@ -44,7 +52,7 @@ Hướng dẫn từng bước cho người không rành máy tính, kể cả c�
    - **OCR sub cứng:** model PP-OCRv4 chạy trên ONNX Runtime (crate [paddle-ocr-rs](https://crates.io/crates/paddle-ocr-rs)). Đọc 4 frame mỗi giây ở vùng dưới khung hình, bỏ chữ ở hai góc (thường là watermark), rồi gộp các frame cùng một câu thành một dòng. Chữ sub cứng đúng như tác giả viết, nên chính xác hơn ASR.
    - **Nhận dạng giọng nói:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) `large-v3-turbo` (bản nén q5_0) qua crate [whisper-rs](https://crates.io/crates/whisper-rs), chạy GPU qua Vulkan (card NVIDIA, AMD, Intel đều được). Âm thanh được cắt theo khoảng lặng bằng Silero VAD rồi nhận dạng từng đoạn, nên mỗi câu nói là một dòng và mốc giờ khớp tiếng.
    - Lời gốc được lưu vào `<video>.zh.ocr.json` hoặc `<video>.zh.asr.json`, nên lần chạy lại sẽ bỏ qua bước này.
-2. **Glossary:** Claude đọc toàn bộ lời gốc, chốt thể loại, nhân vật, xưng hô và tên riêng. Glossary chỉ dùng làm ngữ cảnh cho bước dịch và soát, không ghi ra file.
+2. **Glossary:** Claude đọc toàn bộ lời gốc, chốt thể loại, nhân vật, xưng hô và tên riêng. Glossary chỉ dùng làm ngữ cảnh cho bước dịch và soát; nó nằm trong file tiến độ `<video>.vi.json` cho tới khi dịch xong.
 3. **Dịch:** chia lô 120 dòng, mỗi lô kèm vài dòng trước và sau làm ngữ cảnh. Output là JSON theo schema, ghép lại theo `id`; dòng nào thiếu thì gửi lại.
 4. **Soát đối kháng:** một lượt Claude chỉ đi tìm lỗi và sửa.
 5. **Kiểm tự động:** tìm dòng dịch rỗng, dòng còn chữ Hán, dòng quá 22 ký tự/giây, rồi ghi kết quả vào `note` và xuất CSV.

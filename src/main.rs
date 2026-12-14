@@ -33,6 +33,29 @@ const HF: &str = "https://huggingface.co";
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// Model dịch hết lượt dùng (hạn mức gói thuê bao, rate limit, hết tiền). Gặp lỗi này thì dừng cả hàng chờ:
+/// video sau cũng sẽ dính. Lỗi khác (file hỏng) thì chạy tiếp video sau.
+#[derive(Debug)]
+pub struct Quota(String);
+
+impl std::fmt::Display for Quota {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Quota {}
+
+/// Lỗi của model có phải do hết lượt dùng không. Các cụm chữ lấy từ mã lỗi của Claude API và từ chuỗi có trong
+/// Claude Code 2.1.346 ("You've hit your limit", "usage limit reached", "out of usage credits", "Credit balance too low"...).
+// shortcut: chưa thấy tận mắt thông báo hết hạn mức thật của `claude -p` và `codex exec`; lọt lưới thì lỗi vẫn báo "đã lưu", chỉ là hàng chờ chạy tiếp video sau.
+fn is_limit(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    ["http 429", "http 529", "rate limit", "rate_limit", "overloaded", "usage limit", "limit reached", "hit your", "out of usage", "out of extra usage", "credit balance", "spend limit", "quota"]
+        .iter()
+        .any(|k| m.contains(k))
+}
+
 /// Nơi nhận các dòng tiến độ. Giao diện cửa sổ gắn vào đây; không gắn thì in ra console.
 pub static SINK: Mutex<Option<Box<dyn Fn(String) + Send>>> = Mutex::new(None);
 /// Nút Cancel của giao diện bật cờ này; pipeline kiểm ở mỗi vòng lặp và trước mỗi lượt gọi Claude.
@@ -463,12 +486,24 @@ impl Claude {
     /// Một request Claude trả JSON đúng schema.
     fn ask(&self, user: &str, schema: &Value) -> Res<Value> {
         check_cancel()?;
-        match (self.engine.as_str(), &self.api_key) {
+        let out = match (self.engine.as_str(), &self.api_key) {
             ("api", Some(key)) => self.ask_api(key, user, schema),
             ("api", None) => Err("Chưa có API key.".into()),
             ("codex", _) => self.ask_codex(user, schema),
             _ => self.ask_cli(user, schema),
-        }
+        };
+        out.map_err(|e| {
+            let msg: String = e.to_string().chars().take(400).collect();
+            if msg == "Đã huỷ." {
+                e
+            } else if is_limit(&msg) {
+                Box::<dyn std::error::Error>::from(Quota(format!(
+                    "Model dịch đã hết lượt dùng. Phần đã dịch được lưu lại: chờ hạn mức hồi lại, hoặc đổi cách dịch trong Cài đặt, rồi chạy lại (bấm Dịch tiếp) để dịch tiếp từ chỗ dừng. Chi tiết: {msg}"
+                )))
+            } else {
+                format!("{msg}\nPhần đã dịch được lưu lại; chạy lại (bấm Dịch tiếp) là dịch tiếp từ chỗ dừng.").into()
+            }
+        })
     }
 
     /// Messages API, streaming (output dài, tránh timeout). System prompt (style guide) được cache.
@@ -548,10 +583,13 @@ impl Claude {
             }
             let err = String::from_utf8_lossy(&stderr);
             last = err.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" | ").chars().take(300).collect();
+            if is_limit(&last) {
+                break; // hết hạn mức thì thử lại ngay cũng vô ích
+            }
             log!("  codex exec lỗi, thử lại ({attempt}/3): {last}");
         }
         let _ = std::fs::remove_dir_all(&tmp);
-        Err(format!("codex exec lỗi 3 lần liền: {last}. Nếu chưa đăng nhập, chạy `codex login`.").into())
+        Err(format!("codex exec lỗi: {last}. Nếu chưa đăng nhập, chạy `codex login`.").into())
     }
 
     /// Qua `claude -p` (Claude Code đã đăng nhập), không cần API key.
@@ -589,12 +627,15 @@ impl Claude {
                 });
             }
             last = parsed["result"].as_str().unwrap_or("").chars().take(300).collect();
+            if is_limit(&last) {
+                break; // hết hạn mức thì thử lại ngay cũng vô ích
+            }
             if last.contains("authenticate") || last.to_lowercase().contains("log") && last.to_lowercase().contains("in") {
                 return Err(format!("Claude Code chưa đăng nhập ({last}). Chạy `claude` rồi gõ /login, xong chạy lại.").into());
             }
             log!("  claude -p lỗi, thử lại ({attempt}/3): {last}");
         }
-        Err(format!("claude -p lỗi 3 lần liền: {last}").into())
+        Err(format!("claude -p lỗi: {last}").into())
     }
 }
 
@@ -666,7 +707,7 @@ fn items_schema() -> Value {
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Item {
     id: u32,
     vi: String,
@@ -684,9 +725,38 @@ fn lines_text(rows: &[Row], field: fn(&Row) -> &str) -> String {
     rows.iter().map(|r| format!("{}\t{:.1}-{:.1}s\t{}", r.id, r.start, r.end, field(r))).collect::<Vec<_>>().join("\n")
 }
 
-fn make_glossary(claude: &Claude, rows: &[Row]) -> Res<String> {
+/// Một lượt hỏi model: (prompt, schema) -> JSON. Tách khỏi `Claude` để test không phải gọi model.
+type Ask<'a> = &'a dyn Fn(&str, &Value) -> Res<Value>;
+
+/// Tiến độ dịch dở của một video, lưu ở `<video>.vi.json` sau glossary và sau mỗi lô dịch, mỗi lô soát:
+/// hết token giữa chừng thì lần chạy lại không trả tiền lần hai cho phần đã xong.
+#[derive(Serialize, Deserialize, Default)]
+struct Progress {
+    zh: Vec<String>, // lời gốc lúc lưu; lần sau lời gốc khác đi thì bỏ tiến độ này
+    glossary: Option<String>,
+    items: HashMap<u32, Item>, // dòng đã dịch, kể cả phần sửa của các lô đã soát
+    reviewed: usize,           // số lô đã soát
+    #[serde(skip)]
+    path: PathBuf,
+}
+
+impl Progress {
+    fn load(path: PathBuf, rows: &[Row]) -> Self {
+        let zh: Vec<String> = rows.iter().map(|r| r.zh.clone()).collect();
+        let saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).filter(|p| p.zh == zh);
+        Self { path, ..saved.unwrap_or(Self { zh, ..Default::default() }) }
+    }
+
+    fn save(&self) -> Res<()> {
+        let part = self.path.with_extension("json.part");
+        std::fs::write(&part, serde_json::to_string(self)?)?;
+        Ok(std::fs::rename(&part, &self.path)?) // tắt máy giữa lúc ghi thì file cũ vẫn nguyên
+    }
+}
+
+fn make_glossary(ask: Ask, rows: &[Row]) -> Res<String> {
     log!("[2/4] Đọc toàn bộ lời gốc, chốt keyword, nhân vật, xưng hô, glossary");
-    let out = claude.ask(
+    let out = ask(
         &format!(
             "Đây là TOÀN BỘ lời gốc của video. Chưa dịch. Làm mục 2a–2c của hướng dẫn:\n\
              viết glossary.md (markdown, tiếng Việt) gồm: tệp keyword và hệ quả văn phong; danh sách nhân vật (tên Hán Việt, giới tính, vai); \
@@ -698,23 +768,26 @@ fn make_glossary(claude: &Claude, rows: &[Row]) -> Res<String> {
     Ok(out["md"].as_str().unwrap_or("").to_string())
 }
 
-fn translate(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
-    log!("[3/4] Dịch {} dòng bằng {} ({})", rows.len(), if claude.model.is_empty() { "model mặc định" } else { &claude.model }, claude.engine);
+fn translate(ask: Ask, rows: &mut [Row], glossary: &str, prog: &mut Progress) -> Res<()> {
     let schema = items_schema();
     let total = rows.len();
-    let mut done: HashMap<u32, Item> = HashMap::new();
+    if !prog.items.is_empty() {
+        log!("  Dùng lại {} dòng đã dịch ở lần chạy trước", prog.items.len());
+    }
     for i in (0..total).step_by(CHUNK) {
         let end = (i + CHUNK).min(total);
         let mut prev = rows[i.saturating_sub(CONTEXT)..i].to_vec();
         for r in &mut prev {
-            r.vi = done.get(&r.id).map(|it| it.vi.clone()).unwrap_or_default();
+            r.vi = prog.items.get(&r.id).map(|it| it.vi.clone()).unwrap_or_default();
         }
         let next = &rows[end..(end + CONTEXT).min(total)];
+        let mut asked = false;
         for _ in 0..3 {
-            let todo: Vec<Row> = rows[i..end].iter().filter(|r| !done.contains_key(&r.id)).cloned().collect();
+            let todo: Vec<Row> = rows[i..end].iter().filter(|r| !prog.items.contains_key(&r.id)).cloned().collect();
             if todo.is_empty() {
                 break;
             }
+            asked = true;
             let user = format!(
                 "## glossary.md (bắt buộc theo)\n{glossary}\n\n\
                  ## Ngữ cảnh: các dòng trước (đã dịch, không dịch lại)\n{}\n\n\
@@ -725,16 +798,19 @@ fn translate(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
                 lines_text(next, |r| &r.zh),
                 lines_text(&todo, |r| &r.zh)
             );
-            for it in items(claude.ask(&user, &schema)?)? {
+            for it in items(ask(&user, &schema)?)? {
                 if todo.iter().any(|r| r.id == it.id) {
-                    done.insert(it.id, it);
+                    prog.items.insert(it.id, it);
                 }
             }
+        }
+        if asked {
+            prog.save()?;
         }
         log!("  {end}/{total}");
     }
     for r in rows {
-        match done.remove(&r.id) {
+        match prog.items.get(&r.id) {
             Some(it) => (r.vi, r.note) = (it.vi.trim().to_string(), it.note.trim().to_string()),
             None => r.note = "CRITICAL: thiếu bản dịch".into(),
         }
@@ -742,13 +818,16 @@ fn translate(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
     Ok(())
 }
 
-fn review(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
+fn review(ask: Ask, rows: &mut [Row], glossary: &str, prog: &mut Progress) -> Res<()> {
     log!("[4/4] Soát đối kháng (G11) và sửa");
     let schema = items_schema();
     let mut fixes = 0;
     let n_chunks = rows.len().div_ceil(CHUNK);
     for (k, chunk) in rows.chunks_mut(CHUNK).enumerate() {
         PART.store((k * 1000 / n_chunks) as u32, Ordering::Relaxed);
+        if k < prog.reviewed {
+            continue; // lô này đã soát ở lần chạy trước
+        }
         let table: Vec<String> = chunk.iter().map(|r| format!("{}\t{}\t{}", r.id, r.zh, r.vi)).collect();
         let user = format!(
             "Bạn là người soát độc lập (G11). Chủ động tìm lỗi theo mục 5 của hướng dẫn: sai nghĩa, mất ý, bịa ý, sai xưng hô, \
@@ -757,15 +836,18 @@ fn review(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
              ## glossary.md\n{glossary}\n\n## id\tzh\tvi\n{}",
             table.join("\n")
         );
-        for it in items(claude.ask(&user, &schema)?)? {
+        for it in items(ask(&user, &schema)?)? {
             if let Some(r) = chunk.iter_mut().find(|r| r.id == it.id) {
                 if !it.vi.trim().is_empty() && it.vi != r.vi {
                     r.vi = it.vi;
                     r.note = [r.note.as_str(), &format!("soát: {}", it.note)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ");
+                    prog.items.insert(r.id, Item { id: r.id, vi: r.vi.clone(), note: r.note.clone() });
                     fixes += 1;
                 }
             }
         }
+        prog.reviewed = k + 1;
+        prog.save()?;
     }
     log!("  sửa {fixes} dòng");
     Ok(())
@@ -877,15 +959,37 @@ pub fn run(video: &Path, cfg: &Config) -> Res<PathBuf> {
         system: system_prompt(&source),
         api_key: cfg.api_key.clone(),
     };
-    let glossary = make_glossary(&claude, &rows)?;
-    translate(&claude, &mut rows, &glossary)?;
-    review(&claude, &mut rows, &glossary)?;
-    let bad = qa(&mut rows);
-    let out = video.with_extension("csv");
-    std::fs::write(&out, csv_text(&rows))?;
+    let by = format!("{} ({})", if claude.model.is_empty() { "model mặc định" } else { &claude.model }, claude.engine);
+    let (out, bad) = localize(&|user, schema| claude.ask(user, schema), &by, video, &mut rows)?;
     log!("\nXong trong {:.0}s: {}", t0.elapsed().as_secs_f64(), out.display());
     log!("QA: {}", if bad == 0 { "không có lỗi CRITICAL/HIGH.".to_string() } else { format!("{bad} lỗi CRITICAL/HIGH, xem cột note.") });
     Ok(out)
+}
+
+/// Từ lời gốc tới file CSV: glossary, dịch, soát, kiểm tự động. Chạy tiếp từ `<video>.vi.json` nếu lần trước dừng giữa chừng.
+/// Trả (đường dẫn CSV, số lỗi CRITICAL/HIGH).
+fn localize(ask: Ask, by: &str, video: &Path, rows: &mut [Row]) -> Res<(PathBuf, usize)> {
+    let mut prog = Progress::load(video.with_extension("vi.json"), rows);
+    let glossary = match prog.glossary.clone() {
+        Some(g) => {
+            log!("[2/4] Dùng glossary đã lưu ở lần chạy trước");
+            g
+        }
+        None => {
+            let g = make_glossary(ask, rows)?;
+            prog.glossary = Some(g.clone());
+            prog.save()?;
+            g
+        }
+    };
+    log!("[3/4] Dịch {} dòng bằng {by}", rows.len());
+    translate(ask, rows, &glossary, &mut prog)?;
+    review(ask, rows, &glossary, &mut prog)?;
+    let bad = qa(rows);
+    let out = video.with_extension("csv");
+    std::fs::write(&out, csv_text(rows))?;
+    let _ = std::fs::remove_file(&prog.path); // đã có CSV: lần sau chạy video này là dịch mới từ đầu
+    Ok((out, bad))
 }
 
 /// `china-sub --setup`: tải sẵn mọi model và kiểm các thứ cần có, để lần dịch đầu không phải chờ. install.ps1 gọi lệnh này.
@@ -965,10 +1069,16 @@ fn main() {
     }
     let cfg = Config::from_env();
     let mut failed = false;
-    for v in &args {
+    for (i, v) in args.iter().enumerate() {
         if let Err(e) = run(v, &cfg) {
             eprintln!("LỖI ({}): {e}", v.display());
             failed = true;
+            if e.is::<Quota>() {
+                // Chạy tiếp cũng dính đúng lỗi này. Video đã xong thì không đưa vào lệnh chạy lại, kẻo dịch lại từ đầu.
+                let rest: Vec<String> = args[i..].iter().map(|p| format!("\"{}\"", p.display())).collect();
+                eprintln!("Dừng ở đây. Khi model dùng lại được, chạy tiếp bằng: china-sub {}", rest.join(" "));
+                break;
+            }
         }
     }
     if own_console() {
@@ -1025,6 +1135,71 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].zh.as_str(), rows[0].start, rows[0].end), ("你好世界朋友", 0.0, 1.5));
         assert_eq!((rows[1].id, rows[1].zh.as_str(), rows[1].start, rows[1].end), (2, "完全不同的一句话", 2.5, 3.0));
+    }
+
+    /// Model giả: glossary cố định, dịch mỗi id thành "vi<id>", soát thì sửa dòng 1. Đếm số lượt gọi; `fail_at` là lượt báo hết hạn mức.
+    fn fake(calls: &std::cell::Cell<usize>, fail_at: usize) -> impl Fn(&str, &Value) -> Res<Value> + '_ {
+        move |user, schema| {
+            calls.set(calls.get() + 1);
+            if calls.get() == fail_at {
+                return Err(Box::new(Quota("hết".into())));
+            }
+            if *schema == md_schema() {
+                return Ok(json!({"md": "glossary"}));
+            }
+            if user.starts_with("Bạn là người soát") {
+                let has1 = user.contains("\n1\t");
+                return Ok(json!({"items": if has1 { json!([{"id": 1, "vi": "đã sửa", "note": "HIGH"}]) } else { json!([]) }}));
+            }
+            let todo = user.split("## Cần dịch").nth(1).unwrap();
+            let ids = todo.lines().filter_map(|l| l.split('\t').next()?.parse::<u32>().ok());
+            Ok(json!({"items": ids.map(|id| json!({"id": id, "vi": format!("vi{id}"), "note": ""})).collect::<Vec<_>>()}))
+        }
+    }
+
+    #[test]
+    fn resume_skips_finished_work() {
+        let dir = std::env::temp_dir().join(format!("china-sub-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (video, saved) = (dir.join("v.mp4"), dir.join("v.vi.json"));
+        let fresh = || (1..=CHUNK as u32 * 2 + 10).map(|id| row(id, id as f64, id as f64 + 1.0, "")).collect::<Vec<Row>>(); // 3 lô
+
+        // Lần 1: glossary, lô 1 xong, hết hạn mức ở lô 2.
+        let calls = std::cell::Cell::new(0);
+        let err = localize(&fake(&calls, 3), "test", &video, &mut fresh()).unwrap_err();
+        assert!(err.is::<Quota>());
+        let p = Progress::load(saved.clone(), &fresh());
+        assert_eq!((p.glossary.as_deref(), p.items.len(), p.reviewed), (Some("glossary"), CHUNK, 0));
+
+        // Lần 2: chỉ dịch lô 2 và 3 (2 lượt), soát lô 1 rồi hết hạn mức ở lô soát thứ 2.
+        calls.set(0);
+        assert!(localize(&fake(&calls, 4), "test", &video, &mut fresh()).is_err());
+        assert_eq!(Progress::load(saved.clone(), &fresh()).reviewed, 1);
+
+        // Lần 3: chỉ còn 2 lô soát. Bản sửa của lô đã soát vẫn còn, có CSV thì file tiến độ bị xoá.
+        calls.set(0);
+        let mut rows = fresh();
+        let (csv, bad) = localize(&fake(&calls, 0), "test", &video, &mut rows).unwrap();
+        assert_eq!((calls.get(), bad), (2, 0));
+        assert_eq!((rows[0].vi.as_str(), rows[0].note.as_str(), rows[CHUNK].vi.clone()), ("đã sửa", "soát: HIGH", format!("vi{}", CHUNK + 1)));
+        assert!(csv.is_file() && !saved.exists());
+
+        // Lời gốc khác đi: bỏ tiến độ đã lưu, làm lại từ glossary.
+        calls.set(0);
+        assert!(localize(&fake(&calls, 3), "test", &video, &mut fresh()).is_err());
+        let mut changed = fresh();
+        changed[5].zh = "再见".into();
+        let p = Progress::load(saved.clone(), &changed);
+        assert!(p.glossary.is_none() && p.items.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn limit_wording() {
+        for s in ["HTTP 429: {\"type\":\"rate_limit_error\"}", "You've hit your limit · resets 3pm", "Claude AI usage limit reached|1765000000", "Credit balance too low", "overloaded_error: Overloaded"] {
+            assert!(is_limit(s), "{s}");
+        }
+        assert!(!is_limit("Invalid API key · Please run /login") && !is_limit("không thấy file"));
     }
 
     #[test]

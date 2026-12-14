@@ -1,3 +1,5 @@
 __pycache__/
 *.zh*.json
 /target
+*.vi.json
+*.vi.json.part
