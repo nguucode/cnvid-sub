@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -38,7 +38,13 @@ pub static SINK: Mutex<Option<Box<dyn Fn(String) + Send>>> = Mutex::new(None);
 /// Nút Cancel của giao diện bật cờ này; pipeline kiểm ở mỗi vòng lặp và trước mỗi lượt gọi Claude.
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
 
+/// Phần nghìn đã xong của bước đang chạy, để giao diện vẽ tiến độ; mỗi dòng "[n/4]" mở bước mới thì về 0.
+pub static PART: AtomicU32 = AtomicU32::new(0);
+
 fn emit(msg: String) {
+    if msg.starts_with('[') {
+        PART.store(0, Ordering::Relaxed);
+    }
     match SINK.lock().unwrap().as_ref() {
         Some(send) => send(msg),
         None => println!("{msg}"),
@@ -245,8 +251,10 @@ fn transcribe(video: &Path) -> Res<Vec<Row>> {
     let ctx = WhisperContext::new_with_params(&model, WhisperContextParameters::default())?;
     let mut state = ctx.create_state()?;
     let mut rows = Vec::new();
-    for (start, end) in spans {
+    let n_spans = spans.len();
+    for (k, (start, end)) in spans.into_iter().enumerate() {
         check_cancel()?;
+        PART.store((k * 1000 / n_spans) as u32, Ordering::Relaxed);
         let mut p = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
         p.set_language(Some("zh"));
         p.set_initial_prompt("以下是普通话的句子。"); // đẩy Whisper ra giản thể
@@ -389,8 +397,13 @@ fn ocr_subs(video: &Path, eng: &mut Ocr) -> Res<Vec<Row>> {
     log!("[1/4] Đọc sub cứng trên hình (OCR, {:.0} frame/giây)", 1.0 / OCR_STEP);
     let fps = format!("{:.0}", 1.0 / OCR_STEP);
     let frames = Frames::new(video, &[], &fps, None)?;
+    let total = duration(video).unwrap_or(f64::INFINITY);
     let live = frames.take_while(|_| !CANCEL.load(Ordering::Relaxed));
-    let rows = merge_frames(live.enumerate().map(|(i, f)| (i as f64 * OCR_STEP, ocr_text(eng, &f))));
+    let rows = merge_frames(live.enumerate().map(|(i, f)| {
+        let t = i as f64 * OCR_STEP;
+        PART.store((t / total * 1000.0).min(1000.0) as u32, Ordering::Relaxed);
+        (t, ocr_text(eng, &f))
+    }));
     check_cancel()?;
     Ok(rows)
 }
@@ -733,7 +746,9 @@ fn review(claude: &Claude, rows: &mut [Row], glossary: &str) -> Res<()> {
     log!("[4/4] Soát đối kháng (G11) và sửa");
     let schema = items_schema();
     let mut fixes = 0;
-    for chunk in rows.chunks_mut(CHUNK) {
+    let n_chunks = rows.len().div_ceil(CHUNK);
+    for (k, chunk) in rows.chunks_mut(CHUNK).enumerate() {
+        PART.store((k * 1000 / n_chunks) as u32, Ordering::Relaxed);
         let table: Vec<String> = chunk.iter().map(|r| format!("{}\t{}\t{}", r.id, r.zh, r.vi)).collect();
         let user = format!(
             "Bạn là người soát độc lập (G11). Chủ động tìm lỗi theo mục 5 của hướng dẫn: sai nghĩa, mất ý, bịa ý, sai xưng hô, \

@@ -1,13 +1,40 @@
-//! Giao diện cửa sổ: trái là chọn video, Translate (tiến độ + Cancel) và Output; phải là App Config.
+//! Giao diện cửa sổ "Dải phụ đề": một khung hình tối, trạng thái của lượt dịch luôn là một dòng phụ đề vàng lớn
+//! đọc được từ xa. Thanh dưới cùng giữ tên video và nút bấm; Cài đặt mở ra ở cột phải.
 
 use crate::{Config, CANCEL, SINK};
-use eframe::egui;
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontFamily, FontId, Layout, Rect, RichText, Stroke, StrokeKind};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+const BG: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0d);
+const PANEL: Color32 = Color32::from_rgb(0x11, 0x11, 0x14);
+const FRAME: Color32 = Color32::from_rgb(0x17, 0x17, 0x1b);
+const RAISED: Color32 = Color32::from_rgb(0x24, 0x24, 0x2a);
+const RULE: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x40);
+const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd2, 0x1f);
+const TEXT: Color32 = Color32::from_rgb(0xf2, 0xf2, 0xee);
+const MUTED: Color32 = Color32::from_rgb(0xa9, 0xa9, 0xb0);
+const DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x92);
+const ERR: Color32 = Color32::from_rgb(0xff, 0x7a, 0x6b);
 
 const MODELS: [(&str, &str); 2] = [("claude-opus-5-5", "Opus 5.5 (dịch tốt nhất)"), ("claude-sonnet-5-5", "Sonnet 5.5 (rẻ hơn)")];
-const SOURCES: [(&str, &str); 3] = [("auto", "Tự nhận diện"), ("ocr", "Đọc sub cứng trên hình (OCR)"), ("asr", "Nghe giọng nói")];
+const SOURCES: [(&str, &str); 3] = [("auto", "Tự nhận diện"), ("ocr", "Đọc sub cứng trên hình"), ("asr", "Nghe giọng nói")];
+
+/// Các bước của pipeline, theo số n trong dòng log "[n/4]".
+const STEPS: [&str; 5] = ["Kiểm tra sub cứng", "Đọc lời gốc", "Chốt nhân vật, xưng hô, glossary", "Dịch", "Soát đối kháng và sửa"];
+const DOING: [&str; 5] = ["Đang kiểm tra sub cứng", "Đang đọc lời gốc", "Đang chốt nhân vật và xưng hô", "Đang dịch", "Đang soát lại bản dịch"];
+/// Phần của thanh tiến độ mà mỗi bước bắt đầu (ước lượng theo thời gian chạy thật: đọc lời gốc và dịch chiếm phần lớn).
+const STEP_START: [f32; 6] = [0.0, 0.03, 0.45, 0.52, 0.87, 1.0];
+
+fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+fn black() -> FontFamily {
+    FontFamily::Name("black".into())
+}
 
 enum Msg {
     Log(String),
@@ -31,41 +58,204 @@ impl Default for Settings {
     }
 }
 
+enum Phase {
+    Idle,
+    Running,
+    Done(PathBuf),
+    Failed(String),
+}
+
+/// Diễn biến của lượt dịch gần nhất, dựng từ các dòng log của pipeline.
+struct Run {
+    started: Instant,
+    ended: Option<Instant>,
+    step: Option<usize>,
+    step_started: Instant,
+    took: [Option<Duration>; 5],
+    lines: Option<(u32, u32)>, // đã dịch / tổng số dòng
+    detail: String,
+    stopped_at: Option<f32>, // tiến độ lúc dừng, khi lượt chạy bị huỷ hoặc lỗi
+}
+
+impl Run {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self { started: now, ended: None, step: None, step_started: now, took: [None; 5], lines: None, detail: String::new(), stopped_at: None }
+    }
+
+    fn log(&mut self, line: &str) {
+        let line = line.trim();
+        if let Some(n) = step_of(line) {
+            self.close_step();
+            (self.step, self.step_started, self.detail) = (Some(n), Instant::now(), String::new());
+        } else if let Some(pair) = line_count(line) {
+            self.lines = Some(pair);
+        } else if !line.is_empty() && !line.starts_with("Xong trong") {
+            self.detail = line.to_string();
+        }
+    }
+
+    fn close_step(&mut self) {
+        if let Some(s) = self.step {
+            self.took[s] = Some(self.step_started.elapsed());
+        }
+    }
+
+    /// Chạy xong thì đóng bước cuối; bị huỷ hoặc lỗi thì bước đang dở vẫn để dở và tiến độ đứng yên tại đó.
+    fn finish(&mut self, ok: bool) {
+        if ok {
+            self.close_step();
+        } else {
+            self.stopped_at = Some(self.fraction());
+        }
+        self.ended = Some(Instant::now());
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.ended.unwrap_or_else(Instant::now) - self.started
+    }
+
+    fn fraction(&self) -> f32 {
+        if let Some(f) = self.stopped_at {
+            return f;
+        }
+        let Some(s) = self.step else { return 0.0 };
+        let inner = match self.lines {
+            Some((done, total)) if s == 3 && total > 0 => done as f32 / total as f32,
+            _ if s == 3 => 0.0,
+            _ => crate::PART.load(Ordering::Relaxed) as f32 / 1000.0,
+        };
+        STEP_START[s] + (STEP_START[s + 1] - STEP_START[s]) * inner
+    }
+}
+
+/// Bước "[n/4]" ở đầu dòng log.
+fn step_of(line: &str) -> Option<usize> {
+    let n: usize = line.strip_prefix('[')?.split_once("/4]")?.0.parse().ok()?;
+    (n < STEPS.len()).then_some(n)
+}
+
+/// Dòng đếm "a/b" của bước dịch.
+fn line_count(line: &str) -> Option<(u32, u32)> {
+    let (a, b) = line.split_once('/')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Primary,
+    Outline,
+    Quiet,
+}
+
+fn button(ui: &mut egui::Ui, text: &str, kind: Kind, enabled: bool) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        let (fills, stroke, fg) = match kind {
+            Kind::Primary => ([YELLOW, Color32::from_rgb(0xff, 0xe0, 0x66), Color32::from_rgb(0xe0, 0xb6, 0x0c)], Stroke::NONE, [BG; 3]),
+            Kind::Outline => ([Color32::TRANSPARENT, RAISED, FRAME], Stroke::new(1.5, TEXT), [TEXT; 3]),
+            Kind::Quiet => ([Color32::TRANSPARENT, RAISED, FRAME], Stroke::new(1.0, RULE), [MUTED, TEXT, TEXT]),
+        };
+        for (i, v) in [&mut w.inactive, &mut w.hovered, &mut w.active].into_iter().enumerate() {
+            (v.weak_bg_fill, v.bg_fill, v.bg_stroke, v.fg_stroke, v.expansion) = (fills[i], fills[i], stroke, Stroke::new(1.0, fg[i]), 0.0);
+        }
+        w.active.bg_stroke = Stroke::new(2.0, TEXT); // egui vẽ nút đang có focus bàn phím bằng trạng thái này
+        let label = RichText::new(text).font(FontId::new(15.0, semibold()));
+        ui.add_enabled(enabled, egui::Button::new(label).min_size(vec2(0.0, 40.0)))
+    })
+    .inner
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(18.0);
+    ui.label(RichText::new(text).font(FontId::new(12.5, semibold())).color(MUTED));
+    ui.add_space(2.0);
+}
+
+/// Chữ phụ đề: căn giữa quanh `top_center`, viền đen như phụ đề trên phim.
+fn subtitle(p: &egui::Painter, top_center: egui::Pos2, text: &str, size: f32, color: Color32, max_width: f32) {
+    let galley = |c: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::new(size, black()), c, max_width);
+        job.halign = Align::Center;
+        p.layout_job(job)
+    };
+    let outline = galley(Color32::BLACK);
+    for (dx, dy) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0), (0.0, 2.5), (0.0, -2.5), (2.5, 0.0), (-2.5, 0.0)] {
+        p.galley(top_center + vec2(dx, dy), outline.clone(), Color32::BLACK);
+    }
+    p.galley(top_center, galley(color), color);
+}
+
 struct App {
     video: String,
     settings: Settings,
     api_key: String,
-    rx: Option<Receiver<Msg>>, // Some: đang dịch
-    progress: f32,
-    status: String,
-    failed: bool,
-    output: Option<PathBuf>,
+    show_settings: bool,
+    rx: Option<Receiver<Msg>>,
+    phase: Phase,
+    run: Run,
+    note: String, // kết quả của Lưu bản sao
     ffmpeg_ok: bool,
     cli: Option<PathBuf>,
     codex: Option<PathBuf>,
 }
 
-/// Tiến độ theo bước "[n/4]" ở đầu dòng log.
-fn step_progress(line: &str) -> Option<f32> {
-    let n: f32 = line.trim_start().strip_prefix('[')?.split_once("/4]")?.0.parse().ok()?;
-    Some((n + 0.5) / 5.0)
-}
-
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self {
-            video: String::new(),
+        theme(&cc.egui_ctx);
+        let mut app = Self {
+            // shortcut: biến này chỉ để script chạy thử điền sẵn video, người dùng thì kéo thả hoặc bấm Chọn video.
+            video: std::env::var("CHINA_SUB_GUI_VIDEO").unwrap_or_default(),
             settings: cc.storage.and_then(|s| eframe::get_value(s, "settings")).unwrap_or_default(),
             api_key: std::env::var("ANTHROPIC_API_KEY").unwrap_or_default(),
+            show_settings: false,
             rx: None,
-            progress: 0.0,
-            status: String::new(),
-            failed: false,
-            output: None,
+            phase: Phase::Idle,
+            run: Run::new(),
+            note: String::new(),
             ffmpeg_ok: crate::ffmpeg_ok(),
             cli: crate::claude_cli(),
             codex: crate::codex_cli(),
+        };
+        app.show_settings = app.problem().is_some(); // máy chưa đủ đồ thì mở sẵn chỗ sửa
+        app
+    }
+
+    /// Tên cách dịch đang chọn và nó có dùng được không.
+    fn route(&self) -> (&'static str, bool) {
+        let st = &self.settings;
+        match (st.api, st.direct.as_str()) {
+            (true, _) => ("Claude API", !self.api_key.trim().is_empty()),
+            (false, "codex") => ("ChatGPT (Codex CLI)", self.codex.is_some()),
+            (false, _) => ("Claude Code", self.cli.is_some()),
         }
+    }
+
+    /// Thứ đang chặn việc dịch, kèm cách xử lý.
+    fn problem(&self) -> Option<&'static str> {
+        let st = &self.settings;
+        if !self.ffmpeg_ok {
+            return Some("Thiếu ffmpeg. Chạy lại lệnh cài china-sub để cài ffmpeg.");
+        }
+        match (self.route().1, st.api, st.direct.as_str()) {
+            (true, ..) => None,
+            (false, true, _) => Some("Chưa nhập API key. Mở Cài đặt để nhập, hoặc chọn cách dịch khác."),
+            (false, false, "codex") => Some("Máy chưa cài Codex CLI. Mở Cài đặt để chọn cách dịch khác."),
+            (false, false, _) => Some("Máy chưa cài Claude Code. Mở Cài đặt để chọn cách dịch khác."),
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.rx.is_some()
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -91,49 +281,133 @@ impl App {
             let _ = tx.send(Msg::Done(result));
             ctx.request_repaint();
         });
-        (self.rx, self.progress, self.failed, self.output) = (Some(rx), 0.0, false, None);
-        self.status = "Đang bắt đầu...".into();
+        (self.rx, self.phase, self.run, self.note) = (Some(rx), Phase::Running, Run::new(), String::new());
     }
 
     fn poll(&mut self) {
         let Some(rx) = &self.rx else { return };
-        let mut done = false;
+        let mut end = None;
         for msg in rx.try_iter() {
             match msg {
-                Msg::Log(line) => {
-                    if let Some(p) = step_progress(&line) {
-                        self.progress = p;
-                    }
-                    if !line.trim().is_empty() {
-                        self.status = line.trim().to_string();
-                    }
-                }
-                Msg::Done(Ok(path)) => {
-                    (self.progress, self.output, done) = (1.0, Some(path), true);
-                }
-                Msg::Done(Err(e)) => {
-                    (self.status, self.failed, done) = (e, true, true);
-                }
+                Msg::Log(line) => self.run.log(&line),
+                Msg::Done(result) => end = Some(result),
             }
         }
-        if done {
+        if let Some(result) = end {
+            self.run.finish(result.is_ok());
             self.rx = None;
+            self.phase = match result {
+                Ok(path) => Phase::Done(path),
+                Err(e) => Phase::Failed(e),
+            };
         }
     }
 
-    fn config_panel(&mut self, ui: &mut egui::Ui) {
-        let running = self.rx.is_some();
-        ui.add_space(12.0);
-        ui.heading("App Config");
-        ui.add_space(12.0);
+    fn browse(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v"]).add_filter("Mọi file", &["*"]).pick_file() {
+            self.set_video(p);
+        }
+    }
+
+    fn set_video(&mut self, p: PathBuf) {
+        (self.video, self.phase, self.run, self.note) = (p.display().to_string(), Phase::Idle, Run::new(), String::new());
+    }
+
+    /// File CSV đã nằm cạnh video; nút này lưu thêm một bản ở chỗ người dùng chọn.
+    fn save_copy(&mut self) {
+        let Phase::Done(src) = &self.phase else { return };
+        let name = src.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if let Some(dst) = rfd::FileDialog::new().set_file_name(name).add_filter("CSV", &["csv"]).save_file() {
+            self.note = match std::fs::copy(src, &dst) {
+                Ok(_) => format!("Đã lưu bản sao: {}", dst.display()),
+                Err(e) => format!("Không lưu được bản sao ({e}). Thử chọn thư mục khác."),
+            };
+        }
+    }
+
+    fn top_strip(&self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.label(RichText::new("CHINA-SUB").font(FontId::new(14.0, semibold())).color(TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (name, ok) = self.route();
+                let dot = |ui: &mut egui::Ui, ok: bool, text: String| {
+                    ui.label(RichText::new(text).size(13.0).color(if ok { MUTED } else { ERR }));
+                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 4.0, if ok { Color32::from_rgb(0x4c, 0xc3, 0x8a) } else { ERR });
+                    ui.add_space(8.0);
+                };
+                dot(ui, ok, format!("{name} {}", if ok { "sẵn sàng" } else { "chưa dùng được" }));
+                dot(ui, self.ffmpeg_ok, format!("ffmpeg {}", if self.ffmpeg_ok { "sẵn sàng" } else { "thiếu" }));
+            });
+        });
+    }
+
+    fn control_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let has_video = !self.video.trim().is_empty();
+                let ready = self.problem().is_none();
+                match self.phase {
+                    Phase::Running => {
+                        if button(ui, "Huỷ", Kind::Outline, true).clicked() {
+                            CANCEL.store(true, Ordering::Relaxed);
+                            self.run.detail = "Đang dừng lại...".into();
+                        }
+                    }
+                    Phase::Done(_) => {
+                        if button(ui, "Lưu bản sao…", Kind::Primary, true).clicked() {
+                            self.save_copy();
+                        }
+                        if button(ui, "Chọn video khác…", Kind::Outline, true).clicked() {
+                            self.browse();
+                        }
+                    }
+                    Phase::Idle | Phase::Failed(_) => {
+                        let again = matches!(self.phase, Phase::Failed(_));
+                        if has_video && button(ui, if again { "Dịch lại" } else { "Dịch" }, Kind::Primary, ready).clicked() {
+                            self.start(ui.ctx());
+                        }
+                        let kind = if has_video { Kind::Outline } else { Kind::Primary };
+                        if button(ui, "Chọn video…", kind, true).clicked() {
+                            self.browse();
+                        }
+                    }
+                }
+                let open = self.show_settings;
+                if button(ui, if open { "Đóng cài đặt" } else { "Cài đặt" }, Kind::Quiet, true).clicked() {
+                    self.show_settings = !open;
+                }
+                ui.add_space(6.0);
+                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add_space((ui.available_height() - 42.0).max(0.0) / 2.0);
+                    let path = PathBuf::from(self.video.trim());
+                    let name = path.file_name().map(|n| n.to_string_lossy().to_string());
+                    let title = RichText::new(name.as_deref().unwrap_or("Chưa chọn video")).font(FontId::new(17.0, semibold()));
+                    ui.add(egui::Label::new(title.color(if name.is_some() { TEXT } else { MUTED })).truncate());
+                    let source = SOURCES.iter().find(|s| s.0 == self.settings.source).map_or("", |s| s.1);
+                    let summary = format!("Lời gốc: {} · dịch bằng {}", source.to_lowercase(), self.route().0);
+                    ui.add(egui::Label::new(RichText::new(summary).size(13.0).color(MUTED)).truncate());
+                });
+            });
+        });
+    }
+
+    fn settings_panel(&mut self, ui: &mut egui::Ui) {
+        let running = self.running();
+        (ui.spacing_mut().item_spacing.y, ui.spacing_mut().interact_size.y) = (5.0, 24.0);
+        ui.add_space(18.0);
+        ui.label(RichText::new("Cài đặt").font(FontId::new(20.0, semibold())));
+        if running {
+            ui.label(RichText::new("Đang dịch nên chưa đổi được. Cài đặt mới áp dụng cho lượt sau.").size(13.0).color(MUTED));
+        }
         ui.add_enabled_ui(!running, |ui| {
-            ui.strong("Nguồn lời gốc");
+            section(ui, "NGUỒN LỜI GỐC");
             for (value, label) in SOURCES {
                 ui.radio_value(&mut self.settings.source, value.to_string(), label);
             }
-            ui.add_space(14.0);
 
-            ui.strong("Model dịch");
+            section(ui, "DỊCH BẰNG");
             let st = &mut self.settings;
             let claude_model = |ui: &mut egui::Ui, model: &mut String| {
                 for (value, label) in MODELS {
@@ -141,10 +415,10 @@ impl App {
                 }
                 ui.add(egui::TextEdit::singleline(model).hint_text("id model khác").desired_width(f32::INFINITY));
             };
-            ui.radio_value(&mut st.api, false, "Dùng trực tiếp Claude / ChatGPT");
+            ui.radio_value(&mut st.api, false, "App AI đã đăng nhập trên máy");
             if !st.api {
                 ui.indent("direct", |ui| {
-                    ui.small("Qua app đã đăng nhập trên máy, tính vào gói thuê bao.");
+                    ui.label(RichText::new("Tính vào gói thuê bao của tài khoản đó.").size(13.0).color(MUTED));
                     ui.radio_value(&mut st.direct, "claude".to_string(), "Claude (Claude Code)");
                     if st.direct == "claude" {
                         ui.indent("claude_model", |ui| claude_model(ui, &mut st.model));
@@ -155,102 +429,121 @@ impl App {
                     }
                 });
             }
-            ui.radio_value(&mut st.api, true, "Dùng API (Claude)");
+            ui.radio_value(&mut st.api, true, "Claude API (trả theo lượng dùng)");
             if st.api {
                 ui.indent("api", |ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.api_key).password(true).hint_text("API key: sk-ant-...").desired_width(f32::INFINITY));
-                    ui.small("Key không lưu ra đĩa.");
+                    ui.label(RichText::new("Key không lưu ra đĩa; mở lại app thì nhập lại.").size(13.0).color(MUTED));
                     claude_model(ui, &mut st.model);
                 });
             }
         });
-        ui.add_space(14.0);
-
-        ui.strong("Tình trạng");
-        let line = |ui: &mut egui::Ui, ok: bool, text: &str| {
-            ui.colored_label(if ok { ui.visuals().text_color() } else { ui.visuals().error_fg_color }, format!("{} {text}", if ok { "✔" } else { "✖" }));
-        };
-        line(ui, self.ffmpeg_ok, if self.ffmpeg_ok { "ffmpeg: có" } else { "ffmpeg: thiếu (winget install Gyan.FFmpeg)" });
-        let st = &self.settings;
-        let (ok, text) = match (st.api, st.direct.as_str()) {
-            (true, _) if self.api_key.trim().is_empty() => (false, "Claude API: chưa nhập key"),
-            (true, _) => (true, "Claude API: đã có key"),
-            (false, "codex") if self.codex.is_some() => (true, "Codex CLI: có (đăng nhập bằng codex login)"),
-            (false, "codex") => (false, "Codex CLI: thiếu (npm i -g @openai/codex)"),
-            (false, _) if self.cli.is_some() => (true, "Claude Code: có"),
-            (false, _) => (false, "Claude Code: chưa cài"),
-        };
-        line(ui, ok, text);
+        if let Some(problem) = self.problem() {
+            section(ui, "CẦN XỬ LÝ");
+            ui.label(RichText::new(problem).color(ERR));
+        }
     }
 
-    fn main_panel(&mut self, ui: &mut egui::Ui) {
-        let running = self.rx.is_some();
-        ui.add_space(12.0);
-        ui.strong("Select video");
-        ui.add_enabled_ui(!running, |ui| {
-            ui.horizontal(|ui| {
-                let browse = ui.available_width() - 90.0;
-                ui.add(egui::TextEdit::singleline(&mut self.video).hint_text("Kéo video thả vào cửa sổ, hoặc bấm Browse").desired_width(browse).min_size(egui::vec2(0.0, 28.0)).align(egui::Align2::LEFT_CENTER));
-                if ui.add_sized([82.0, 28.0], egui::Button::new("Browse…")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v"]).add_filter("Mọi file", &["*"]).pick_file() {
-                        self.video = p.display().to_string();
-                    }
-                }
-            });
-        });
-        ui.add_space(14.0);
+    /// Khung hình: danh sách bước, phần trăm, dòng phụ đề báo trạng thái, vạch tiến độ ở mép dưới.
+    fn screen(&self, ui: &mut egui::Ui) {
+        let r = ui.max_rect().shrink2(vec2(24.0, 0.0));
+        ui.allocate_rect(r, egui::Sense::hover());
+        let p = ui.painter_at(r);
+        let dropping = ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) && !self.running();
+        p.rect_filled(r, 0.0, FRAME);
+        p.rect_stroke(r, 0.0, if dropping { Stroke::new(2.0, YELLOW) } else { Stroke::new(1.0, RULE) }, StrokeKind::Inside);
 
-        if running {
-            ui.horizontal(|ui| {
-                let bar = ui.available_width() - 100.0;
-                ui.add(egui::ProgressBar::new(self.progress).desired_width(bar).desired_height(40.0).show_percentage().animate(true));
-                if ui.add_sized([92.0, 40.0], egui::Button::new("Cancel")).clicked() {
-                    CANCEL.store(true, Ordering::Relaxed);
-                    self.status = "Đang huỷ...".into();
-                }
-            });
-        } else {
-            let ready = !self.video.trim().is_empty();
-            let size = [ui.available_width(), 40.0];
-            if ui.add_enabled_ui(ready, |ui| ui.add_sized(size, egui::Button::new(egui::RichText::new("Translate").size(18.0)))).inner.clicked() {
-                self.start(ui.ctx());
+        let (run, narrow) = (&self.run, r.width() < 520.0);
+        let has_video = !self.video.trim().is_empty();
+        let idle = matches!(self.phase, Phase::Idle);
+
+        // Danh sách bước, góc trên trái. Lúc chưa chạy nó cho biết tool sẽ làm những gì.
+        if !narrow && (has_video || !idle) {
+            for (i, name) in STEPS.iter().enumerate() {
+                let y = r.top() + 30.0 + i as f32 * 25.0;
+                let here = run.step == Some(i) && run.took[i].is_none();
+                let (current, stopped) = (here && run.ended.is_none() && !idle, here && run.ended.is_some());
+                let done = run.took[i].is_some();
+                let c = pos2(r.left() + 30.0, y);
+                match (current, stopped, done) {
+                    (true, ..) => p.circle_filled(c, 4.5, YELLOW),
+                    (_, true, _) => p.circle_stroke(c, 4.0, Stroke::new(1.5, TEXT)),
+                    (.., true) => p.circle_filled(c, 3.5, MUTED),
+                    _ => p.circle_stroke(c, 3.5, Stroke::new(1.0, DIM)),
+                };
+                let text = match (current, stopped, run.took[i]) {
+                    (true, ..) => format!("{name} · {}", clock(run.step_started.elapsed())),
+                    (_, true, _) => format!("{name} · dừng ở đây"),
+                    (.., Some(d)) => format!("{name} · {}", clock(d)),
+                    _ => name.to_string(),
+                };
+                let current = current || stopped;
+                let (font, color) = if current { (FontId::new(14.0, semibold()), TEXT) } else { (FontId::proportional(14.0), if done { MUTED } else { DIM }) };
+                p.text(pos2(r.left() + 44.0, y), Align2::LEFT_CENTER, text, font, color);
             }
         }
-        if !self.status.is_empty() {
-            let color = if self.failed { ui.visuals().error_fg_color } else { ui.visuals().weak_text_color() };
-            ui.add(egui::Label::new(egui::RichText::new(&self.status).color(color)).truncate());
+
+        // Phần trăm cỡ lớn và đồng hồ, góc trên phải.
+        let frac = match self.phase {
+            Phase::Done(_) => 1.0,
+            _ => run.fraction(),
+        };
+        if !idle {
+            let size = if narrow { 52.0 } else { 76.0 };
+            let right = r.right() - 28.0;
+            let sign = p.text(pos2(right, r.top() + 18.0 + size * 0.78), Align2::RIGHT_BOTTOM, "%", FontId::new(size * 0.36, black()), TEXT);
+            p.text(pos2(sign.left() - 3.0, r.top() + 18.0), Align2::RIGHT_TOP, format!("{:.0}", frac * 100.0), FontId::new(size, black()), TEXT);
+            let label = if run.ended.is_some() { "Tổng thời gian" } else { "Đã chạy" };
+            p.text(pos2(right, r.top() + 22.0 + size), Align2::RIGHT_TOP, format!("{label} {}", clock(run.elapsed())), FontId::proportional(14.0), MUTED);
         }
 
-        ui.add_space(14.0);
-        ui.separator();
-        ui.add_space(14.0);
-
-        ui.strong("Output");
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(32.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(self.output.is_some(), egui::Button::new("Download").min_size(egui::vec2(92.0, 28.0))).clicked() {
-                        self.download();
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| match &self.output {
-                        Some(p) => ui.add(egui::Label::new(p.display().to_string()).truncate()),
-                        None => ui.weak("Chưa có file CSV"),
-                    });
-                });
-            });
-        });
-    }
-
-    /// File CSV đã nằm cạnh video; Download lưu thêm một bản ở chỗ người dùng chọn.
-    fn download(&mut self) {
-        let Some(src) = &self.output else { return };
-        let name = src.file_name().unwrap_or_default().to_string_lossy().to_string();
-        if let Some(dst) = rfd::FileDialog::new().set_file_name(name).add_filter("CSV", &["csv"]).save_file() {
-            match std::fs::copy(src, &dst) {
-                Ok(_) => (self.status, self.failed) = (format!("Đã lưu: {}", dst.display()), false),
-                Err(e) => (self.status, self.failed) = (format!("Không lưu được: {e}"), true),
+        // Dòng phụ đề: trạng thái hiện tại, và một dòng chi tiết bên dưới.
+        let (line, detail, color) = match &self.phase {
+            Phase::Idle if dropping => ("Thả video vào đây".to_string(), String::new(), YELLOW),
+            Phase::Idle if !has_video => ("Kéo video thả vào đây".to_string(), "hoặc bấm Chọn video ở góc dưới".to_string(), YELLOW),
+            Phase::Idle => match self.problem() {
+                Some(problem) => ("Chưa dịch được".to_string(), problem.to_string(), ERR),
+                None => ("Sẵn sàng dịch".to_string(), "Video dài có thể chạy vài chục phút. Cứ để cửa sổ này mở.".to_string(), YELLOW),
+            },
+            Phase::Running => {
+                let line = match (run.step, run.lines) {
+                    (Some(3), Some((done, total))) => format!("Đang dịch dòng {done} trên {total}"),
+                    (Some(s), _) => DOING[s].to_string(),
+                    (None, _) => "Đang bắt đầu".to_string(),
+                };
+                (line, run.detail.clone(), YELLOW)
             }
+            Phase::Done(path) => {
+                let detail = if self.note.is_empty() { format!("{}\n{}", run.detail, path.display()) } else { self.note.clone() };
+                ("Đã dịch xong".to_string(), detail, YELLOW)
+            }
+            Phase::Failed(e) if e == "Đã huỷ." => ("Đã huỷ".to_string(), "Lời gốc đã đọc xong thì được giữ lại; bấm Dịch lại để chạy tiếp từ đó.".to_string(), YELLOW),
+            Phase::Failed(e) => ("Không dịch được".to_string(), e.clone(), ERR),
+        };
+        let width = r.width() - 64.0;
+        let size = if narrow { 26.0 } else { 34.0 };
+        let detail_job = |c: Color32| {
+            let mut job = egui::text::LayoutJob::simple(detail.clone(), FontId::new(16.0, semibold()), c, width);
+            job.halign = Align::Center;
+            p.layout_job(job)
+        };
+        let detail_h = if detail.is_empty() { 0.0 } else { detail_job(TEXT).size().y + 8.0 };
+        let line_h = p.layout(line.clone(), FontId::new(size, black()), YELLOW, width).size().y;
+        let top = (r.bottom() - 46.0 - detail_h - line_h).max(r.top() + 20.0);
+        subtitle(&p, pos2(r.center().x, top), &line, size, color, width);
+        if !detail.is_empty() {
+            let at = pos2(r.center().x, top + line_h + 8.0);
+            p.galley(at + vec2(0.0, 1.5), detail_job(Color32::BLACK), Color32::BLACK);
+            p.galley(at, detail_job(TEXT), TEXT);
+        }
+
+        // Vạch tiến độ dọc mép dưới khung.
+        if !idle {
+            let shown = ui.ctx().animate_value_with_time(ui.scope_id().with("progress"), frac, 0.25);
+            let track = Rect::from_min_max(pos2(r.left(), r.bottom() - 6.0), r.max);
+            p.rect_filled(track, 0.0, RULE);
+            let failed = matches!(self.phase, Phase::Failed(_));
+            p.rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * shown, track.bottom())), 0.0, if failed { DIM } else { YELLOW });
         }
     }
 }
@@ -258,13 +551,20 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
-        if self.rx.is_none() {
-            if let Some(p) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-                self.video = p.display().to_string();
-            }
+        if self.running() {
+            ui.ctx().request_repaint_after(Duration::from_millis(500)); // đồng hồ "Đã chạy"
+        } else if let Some(p) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+            self.set_video(p);
         }
-        egui::Panel::right("config").resizable(false).exact_size(300.0).show(ui, |ui| self.config_panel(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.main_panel(ui));
+        let bar = |fill: Color32| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(24, 0));
+        egui::Panel::top("top").exact_size(52.0).show_separator_line(false).frame(bar(BG)).show(ui, |ui| self.top_strip(ui));
+        egui::Panel::bottom("controls").exact_size(84.0).show_separator_line(false).frame(bar(BG)).show(ui, |ui| self.control_bar(ui));
+        if self.show_settings {
+            egui::Panel::right("settings").exact_size(300.0).resizable(false).frame(bar(PANEL)).show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings_panel(ui));
+            });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG)).show(ui, |ui| self.screen(ui));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -272,9 +572,52 @@ impl eframe::App for App {
     }
 }
 
+/// Phông Barlow ba độ đậm (nhúng sẵn, có dấu tiếng Việt) và bảng màu của khung hình.
+fn theme(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    for (name, bytes, family) in [
+        ("barlow", &include_bytes!("../assets/Barlow-Regular.ttf")[..], FontFamily::Proportional),
+        ("barlow-semibold", &include_bytes!("../assets/Barlow-SemiBold.ttf")[..], semibold()),
+        ("barlow-extrabold", &include_bytes!("../assets/Barlow-ExtraBold.ttf")[..], black()),
+    ] {
+        fonts.font_data.insert(name.into(), egui::FontData::from_static(bytes).into());
+        let list = fonts.families.entry(family).or_insert_with(|| fallback.clone());
+        list.insert(0, name.into());
+    }
+    ctx.set_fonts(fonts);
+
+    ctx.global_style_mut(|style| {
+        use egui::TextStyle::{Body, Button, Heading, Small};
+        style.text_styles.insert(Body, FontId::proportional(15.0));
+        style.text_styles.insert(Button, FontId::proportional(15.0));
+        style.text_styles.insert(Small, FontId::proportional(13.0));
+        style.text_styles.insert(Heading, FontId::new(20.0, semibold()));
+        style.spacing.item_spacing = vec2(10.0, 8.0);
+        style.spacing.button_padding = vec2(18.0, 8.0);
+        style.spacing.interact_size.y = 30.0;
+        style.spacing.icon_width = 18.0;
+        style.spacing.indent = 22.0;
+
+        let v = &mut style.visuals;
+        *v = egui::Visuals::dark();
+        (v.panel_fill, v.window_fill, v.extreme_bg_color, v.faint_bg_color) = (BG, PANEL, FRAME, FRAME);
+        (v.error_fg_color, v.weak_text_color, v.hyperlink_color) = (ERR, Some(MUTED), YELLOW);
+        v.selection.bg_fill = Color32::from_rgba_unmultiplied(0xff, 0xd2, 0x1f, 80);
+        v.selection.stroke = Stroke::new(2.0, TEXT); // vòng focus bàn phím
+        v.text_cursor.stroke = Stroke::new(2.0, YELLOW);
+        let w = &mut v.widgets;
+        (w.noninteractive.fg_stroke.color, w.noninteractive.bg_stroke.color) = (TEXT, RULE);
+        for (state, fill, fg) in [(&mut w.inactive, RAISED, TEXT), (&mut w.hovered, RULE, TEXT), (&mut w.active, FRAME, YELLOW), (&mut w.open, RAISED, TEXT)] {
+            (state.bg_fill, state.weak_bg_fill, state.fg_stroke.color, state.corner_radius) = (fill, fill, fg, 4.into());
+        }
+        (w.inactive.bg_stroke, w.hovered.bg_stroke) = (Stroke::new(1.0, RULE), Stroke::new(1.0, MUTED)); // viền ô nhập
+    });
+}
+
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 580.0]).with_min_inner_size([640.0, 420.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]).with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native("china-sub", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
@@ -282,10 +625,24 @@ pub fn run() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn step_progress_from_log() {
-        assert_eq!(super::step_progress("[0/4] Kiểm tra"), Some(0.1));
-        assert_eq!(super::step_progress("[4/4] Soát"), Some(0.9));
-        assert_eq!(super::step_progress("  12/24"), None);
+    fn run_follows_the_log() {
+        let mut run = Run::new();
+        assert_eq!(run.fraction(), 0.0);
+        run.log("[1/4] Đọc sub cứng trên hình (OCR, 4 frame/giây)");
+        run.log("  00:00:01.000 今天天气真好");
+        assert_eq!((run.step, run.detail.as_str()), (Some(1), "00:00:01.000 今天天气真好"));
+        run.log("[3/4] Dịch 4 dòng bằng claude-opus-5-5 (claude)");
+        run.log("  2/4");
+        assert!(run.took[1].is_some() && run.detail.is_empty());
+        assert_eq!(run.lines, Some((2, 4)));
+        assert!((run.fraction() - 0.695).abs() < 1e-4);
+        run.log("[4/4] Soát");
+        crate::PART.store(500, Ordering::Relaxed);
+        assert!((run.fraction() - 0.935).abs() < 1e-4);
+        assert_eq!(step_of("[9/4] x"), None);
+        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
     }
 }

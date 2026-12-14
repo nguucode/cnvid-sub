@@ -27,13 +27,13 @@ Cách khác: tải `china-sub.exe` ở trang [Releases](https://github.com/nguuc
 Để dịch, tool cần một trong hai:
 
 - **Dùng trực tiếp** app AI đã cài và đăng nhập trên máy, tính vào gói thuê bao: Claude Code (`claude -p`) hoặc Codex CLI của OpenAI đăng nhập bằng tài khoản ChatGPT (`codex exec`, cài bằng `npm i -g @openai/codex` rồi `codex login`). Hoặc
-- **Dùng API**: key Claude API (biến `ANTHROPIC_API_KEY`, hoặc nhập trong App Config).
+- **Dùng API**: key Claude API (biến `ANTHROPIC_API_KEY`, hoặc nhập trong Cài đặt).
 
 Gemini không có trong mục dùng trực tiếp: từ 18/06/2026 Google chuyển tài khoản miễn phí và Google AI Pro/Ultra khỏi Gemini CLI, và Gemini CLI không có cờ ép output theo JSON schema. Đường Codex viết theo tài liệu của OpenAI, chưa chạy thử với tài khoản thật.
 
 ## Dùng
 
-- **Giao diện cửa sổ:** mở `china-sub` trong Start Menu (hoặc chạy `china-sub` không tham số). Chọn video, bấm **Translate**; trong lúc chạy có thanh tiến độ và nút **Cancel**. Xong thì đường dẫn CSV hiện ở mục **Output**, nút **Download** lưu thêm một bản ở chỗ khác. Cột **App Config** bên phải chọn nguồn lời gốc, model dịch và nhập API key (key không lưu ra đĩa).
+- **Giao diện cửa sổ:** mở `china-sub` trong Start Menu (hoặc chạy `china-sub` không tham số). Kéo video thả vào cửa sổ hoặc bấm **Chọn video…**, rồi bấm **Dịch**. Trong lúc chạy, khung hình hiện bước đang làm bằng một dòng chữ vàng lớn, phần trăm, thời gian đã chạy và danh sách các bước; **Huỷ** để dừng. Xong thì đường dẫn CSV hiện trong khung, **Lưu bản sao…** lưu thêm một bản ở chỗ khác. **Cài đặt** mở cột chọn nguồn lời gốc và cách dịch (API key không lưu ra đĩa).
 - **Dòng lệnh:** `china-sub "D:\video\abc.mp4"`, nhận nhiều video một lúc. Kéo video thả lên `china-sub.exe` cũng chạy theo kiểu này.
 
 Hướng dẫn từng bước cho người không rành máy tính, kể cả cách xử lý lỗi: [HUONG-DAN.md](HUONG-DAN.md).
@@ -59,7 +59,7 @@ Văn phong dịch theo [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). File này đ�
 | `CHINA_SUB_ENGINE` | `api` nếu có key, không thì `claude` | `claude` hoặc `codex`: dùng trực tiếp CLI đã đăng nhập; `api`: Claude API |
 | `CHINA_SUB_SOURCE` | `auto` | `ocr` để luôn đọc sub cứng, `asr` để luôn nghe giọng nói |
 
-Các biến này chỉ áp dụng cho dòng lệnh; giao diện cửa sổ dùng lựa chọn trong App Config.
+Các biến này chỉ áp dụng cho dòng lệnh; giao diện cửa sổ dùng lựa chọn trong Cài đặt.
 
 ## Build từ mã nguồn
 

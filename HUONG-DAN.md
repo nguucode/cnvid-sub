@@ -36,7 +36,7 @@ setx ANTHROPIC_API_KEY "sk-ant-..."
 
 Sau đó **đóng cửa sổ PowerShell**. Key chỉ có hiệu lực với các cửa sổ mở sau lúc này.
 
-Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 và 3: tool sẽ dịch qua Claude Code. Máy có Codex CLI đăng nhập bằng tài khoản ChatGPT cũng dùng được: trong cột **App Config**, mục **Model dịch**, chọn **ChatGPT (Codex CLI)**. Còn nếu dùng key thì chọn **Dùng API (Claude)**.
+Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 và 3: tool sẽ dịch qua Claude Code. Máy có Codex CLI đăng nhập bằng tài khoản ChatGPT cũng dùng được: bấm **Cài đặt**, ở mục **Dịch bằng** chọn **ChatGPT (Codex CLI)**. Còn nếu dùng key thì chọn **Claude API**.
 
 ---
 
@@ -45,11 +45,11 @@ Nếu máy đã cài Claude Code và đã đăng nhập thì bỏ qua bước 2 
 ### Dịch một video
 
 1. Bấm phím **Windows**, gõ `china-sub`, bấm Enter. Cửa sổ của tool hiện ra.
-2. Ở mục **Select video**, bấm **Browse…** và chọn video. Cũng có thể kéo video thả vào cửa sổ.
-3. Bấm **Translate**. Một thanh tiến độ hiện ra, dòng chữ bên dưới cho biết tool đang làm tới bước nào. Muốn dừng thì bấm **Cancel**.
-4. Khi xong, mục **Output** hiện đường dẫn file kết quả. File này nằm sẵn cạnh video; bấm **Download** nếu muốn lưu thêm một bản ở chỗ khác.
+2. Kéo video thả vào cửa sổ, hoặc bấm **Chọn video…** ở góc dưới bên phải.
+3. Bấm **Dịch**. Dòng chữ vàng lớn giữa cửa sổ cho biết tool đang làm gì, góc trên bên phải là phần trăm và thời gian đã chạy. Video dài có thể chạy vài chục phút; cứ để cửa sổ mở và làm việc khác. Muốn dừng thì bấm **Huỷ**.
+4. Khi hiện **Đã dịch xong**, đường dẫn file kết quả nằm ngay bên dưới. File này nằm sẵn cạnh video; bấm **Lưu bản sao…** nếu muốn lưu thêm một bản ở chỗ khác.
 
-Cột **App Config** bên phải để nguyên là được. Mục **Tình trạng** ở cuối cột báo máy đã đủ ffmpeg và Claude chưa.
+Hai chấm ở góc trên bên phải báo máy đã đủ ffmpeg và cách dịch đang chọn có dùng được không: xanh là được, đỏ là thiếu. Nút **Cài đặt** mở cột chọn nguồn lời gốc và cách dịch; bình thường để nguyên là được.
 
 Máy không có card đồ họa thì video không có chữ Trung in sẵn trên hình sẽ chạy rất lâu, vì tool phải nghe giọng nói bằng CPU.
 
@@ -61,14 +61,14 @@ Tool ghi ra một file **cạnh video**, cùng tên với video: `tên-video.csv
 
 ## Phần 3. Khi gặp lỗi
 
-Dòng chữ đỏ dưới nút Translate là thông báo lỗi. Chụp màn hình cửa sổ gửi cho người đưa tool cho bạn. Một số lỗi thường gặp:
+Khi có lỗi, cửa sổ hiện **Không dịch được** kèm lý do bên dưới. Chụp màn hình cửa sổ gửi cho người đưa tool cho bạn. Một số lỗi thường gặp:
 
 | Thông báo | Cách xử lý |
 |---|---|
 | Không thấy `china-sub` trong Start Menu | Chạy lại lệnh cài ở Phần 1. |
 | `Không chạy được ffmpeg` | Chạy `winget install Gyan.FFmpeg` trong PowerShell, mở cửa sổ mới rồi thử lại. |
-| `Chưa có API key` | Nhập key vào ô API key trong App Config, hoặc chọn **Dùng trực tiếp Claude / ChatGPT**. |
-| `Không thấy Claude Code CLI` / `Không thấy Codex CLI` | Cài app tương ứng và đăng nhập, hoặc chọn cách dịch khác trong App Config. |
+| `Chưa có API key` | Bấm **Cài đặt** rồi nhập key, hoặc chọn **App AI đã đăng nhập trên máy**. |
+| `Không thấy Claude Code CLI` / `Không thấy Codex CLI` | Cài app tương ứng và đăng nhập, hoặc bấm **Cài đặt** để chọn cách dịch khác. |
 | Lỗi có chữ `401` hoặc `authentication` | Key sai hoặc đã bị xoá. Tạo key mới rồi chạy lại lệnh `setx` ở bước 3. |
 | Lỗi có chữ `credit` hoặc `billing` | Tài khoản Claude hết tiền. Nạp thêm ở mục Billing. |
 | `Không đọc được lời thoại nào` | Video không có tiếng nói tiếng Trung và cũng không có chữ Trung trên hình. |
