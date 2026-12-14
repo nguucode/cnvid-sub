@@ -38,6 +38,8 @@ HERE = Path(__file__).resolve().parent
 STYLE_GUIDE = (HERE / "docs" / "STYLE_GUIDE.md").read_text(encoding="utf-8")
 MODEL = os.environ.get("CHINA_SUB_MODEL", "claude-opus-5-5")
 BACKEND = "api" if os.environ.get("ANTHROPIC_API_KEY") else "cli"   # cli = `claude -p`, dùng gói subscription
+# Bộ cài Claude Code trên Windows đặt claude.exe ở ~/.local/bin nhưng không phải lúc nào cũng thêm vào PATH.
+CLAUDE = shutil.which("claude") or shutil.which("claude", path=str(Path.home() / ".local" / "bin"))
 ASR_MODEL = "large-v3-turbo"
 SOURCE = os.environ.get("CHINA_SUB_SOURCE", "auto")
 OCR_STEP = 0.25      # giây giữa hai frame OCR
@@ -224,7 +226,7 @@ def ask_json_cli(system, user, schema):
     with tempfile.TemporaryDirectory() as tmp:   # cwd trống: không nạp CLAUDE.md, settings của project nào
         sp = Path(tmp) / "system.md"
         sp.write_text(system, encoding="utf-8")
-        cmd = [shutil.which("claude"), "-p", "--output-format", "json", "--no-session-persistence",
+        cmd = [CLAUDE, "-p", "--output-format", "json", "--no-session-persistence",
                "--setting-sources", "project", "--tools", "", "--model", MODEL,
                "--system-prompt-file", str(sp), "--json-schema", json.dumps(schema)]
         for attempt in range(3):
@@ -394,7 +396,7 @@ def write_csv(rows, path):
 def main():
     if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file():
         sys.exit('Cách dùng: kéo video thả vào run.bat, hoặc: uv run china_sub.py "video.mp4"')
-    if BACKEND == "cli" and not shutil.which("claude"):
+    if BACKEND == "cli" and not CLAUDE:
         sys.exit("Không có key Claude API và cũng không có Claude Code CLI. Chạy setup.bat để nhập key.")
     video = Path(sys.argv[1]).resolve()
     out_csv = video.with_suffix(".csv")
