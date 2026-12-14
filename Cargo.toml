@@ -1,6 +1,7 @@
 [package]
 name = "china-sub"
 version = "0.1.0"
+license = "MIT"
 edition = "2021"
 description = "Video tiếng Trung -> CSV phụ đề tiếng Việt"
 

@@ -89,3 +89,7 @@ Phát hành: gắn tag `v*` rồi push, GitHub Actions build `china-sub.exe` và
 - **Chuyển phồn thể sang giản thể:** bản Python dùng OpenCC, bản Rust giữ nguyên chữ như nguồn. Claude dịch được cả hai.
 - **Sub cứng nằm giữa hoặc trên đầu khung hình:** OCR chỉ đọc vùng từ 55% chiều cao trở xuống. Sub đặt chỗ khác thì đặt `CHINA_SUB_SOURCE=asr`.
 - **File phụ đề `.srt`/`.ass` và gắn cứng sub vào video:** không làm, tool chỉ xuất CSV.
+
+## Giấy phép
+
+MIT, xem file [LICENSE](LICENSE). Phông Barlow trong `assets/` theo giấy phép OFL (`assets/Barlow-OFL.txt`).
